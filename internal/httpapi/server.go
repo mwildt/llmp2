@@ -46,6 +46,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/stats", s.requireSession(s.handleStats))
 
+	s.mux.HandleFunc("GET /api/admin/prices", s.requireAdmin(s.handleListPrices))
+	s.mux.HandleFunc("PUT /api/admin/prices/{model}", s.requireAdmin(s.handleSetPrice))
+
 	s.mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
 	s.mux.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
 	s.mux.HandleFunc("PUT /api/admin/users/{id}/authorities", s.requireAdmin(s.handleAdminSetAuthorities))
@@ -285,6 +288,23 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- pricing (admin) ---
+
+func (s *Server) handleListPrices(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.stats.Prices())
+}
+
+func (s *Server) handleSetPrice(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	var p stats.Price
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil || p.Model == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "model required"})
+		return
+	}
+	p.Model = r.PathValue("model")
+	s.stats.SetPrice(p)
+	writeJSON(w, http.StatusOK, p)
 }
 
 // --- upstream management (admin) ---

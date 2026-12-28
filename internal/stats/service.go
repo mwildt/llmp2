@@ -25,6 +25,13 @@ type Record struct {
 	Timestamp    time.Time `json:"timestamp"`
 }
 
+// Price is the per-model token price in credits per 1M tokens.
+type Price struct {
+	Model             string  `json:"model"`
+	PromptPer1M       float64 `json:"prompt_per_1m"`
+	CompletionPer1M   float64 `json:"completion_per_1m"`
+}
+
 // Aggregate is a precomputed rollup for one bucket.
 type Aggregate struct {
 	Model        string    `json:"model"`
@@ -35,6 +42,7 @@ type Aggregate struct {
 	TotalTokens  int64     `json:"total_tokens"`
 	AvgLatencyMS int64     `json:"avg_latency_ms"`
 	Errors       int64     `json:"errors"`
+	Cost         float64   `json:"cost"`
 	Bucket       time.Time `json:"bucket"`
 }
 
@@ -46,6 +54,9 @@ type Service struct {
 	aggregates map[aggKey]Aggregate
 	in        chan Record
 	done      chan struct{}
+
+	priceMu sync.RWMutex
+	prices  map[string]Price
 }
 
 type aggKey struct {
@@ -60,6 +71,7 @@ func NewService(bus events.Bus) *Service {
 		aggregates: map[aggKey]Aggregate{},
 		in:         make(chan Record, 1024),
 		done:       make(chan struct{}),
+		prices:     map[string]Price{},
 	}
 	go s.writer()
 	bus.Subscribe(proxy.UsageEventName, func(ev events.Event) {
@@ -125,6 +137,39 @@ func (s *Service) store(batch []Record) {
 	}
 }
 
+// SetPrice stores the token price of a model.
+func (s *Service) SetPrice(p Price) {
+	s.priceMu.Lock()
+	s.prices[p.Model] = p
+	s.priceMu.Unlock()
+}
+
+// Prices returns all configured prices.
+func (s *Service) Prices() []Price {
+	s.priceMu.RLock()
+	defer s.priceMu.RUnlock()
+	out := make([]Price, 0, len(s.prices))
+	for _, p := range s.prices {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Model < out[j].Model })
+	return out
+}
+
+func (s *Service) costOf(model string, prompt, total int64) float64 {
+	s.priceMu.RLock()
+	p, ok := s.prices[model]
+	s.priceMu.RUnlock()
+	if !ok {
+		return 0
+	}
+	completion := total - prompt
+	if completion < 0 {
+		completion = 0
+	}
+	return float64(prompt)/1e6*p.PromptPer1M + float64(completion)/1e6*p.CompletionPer1M
+}
+
 // Close stops the batch writer and flushes pending records.
 func (s *Service) Close() {
 	close(s.done)
@@ -167,6 +212,7 @@ func (s *Service) Aggregates(userID string, since time.Time, bucket string) []Ag
 			m.AvgLatencyMS = (m.AvgLatencyMS*(m.Requests-a.Requests) + a.AvgLatencyMS*a.Requests) / m.Requests
 		}
 		m.Errors += a.Errors
+		m.Cost = s.costOf(m.Model, m.PromptTokens, m.TotalTokens)
 		merged[k] = m
 	}
 	out := make([]Aggregate, 0, len(merged))

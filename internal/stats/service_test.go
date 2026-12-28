@@ -105,3 +105,34 @@ func TestBucketAggregation(t *testing.T) {
 		t.Fatalf("month bucket = %+v", agg)
 	}
 }
+
+func TestCostTracking(t *testing.T) {
+	bus := events.NewMemoryBus()
+	svc := NewService(bus)
+	defer svc.Close()
+	svc.SetPrice(Price{Model: "m1", PromptPer1M: 1, CompletionPer1M: 2}) // 1 / 2 credits per 1M
+
+	base := time.Date(2026, 1, 5, 10, 30, 0, 0, time.UTC)
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m1", PromptTokens: 100000, TotalTokens: 200000, LatencyMS: 10, Status: 200, Timestamp: base})
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m1", PromptTokens: 50000, TotalTokens: 100000, LatencyMS: 10, Status: 200, Timestamp: base})
+
+	deadline := time.Now().Add(5 * time.Second)
+	var agg []Aggregate
+	for len(agg) == 0 && time.Now().Before(deadline) {
+		agg = svc.Aggregates("", time.Time{}, "day")
+		time.Sleep(20 * time.Millisecond)
+	}
+	if len(agg) != 1 {
+		t.Fatalf("aggregates = %d", len(agg))
+	}
+	// prompt: 150k/1M * 1 = 0.15; completion: 150k/1M * 2 = 0.3 -> 0.45
+	if diff := agg[0].Cost - 0.45; diff > 1e-9 || diff < -1e-9 {
+		t.Fatalf("cost = %f, want 0.45", agg[0].Cost)
+	}
+
+	// unpriced model costs 0
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m2", TotalTokens: 999, Timestamp: base})
+	if ps := svc.Prices(); len(ps) != 1 || ps[0].Model != "m1" {
+		t.Fatalf("prices = %+v", ps)
+	}
+}
