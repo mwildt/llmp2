@@ -21,7 +21,7 @@ type Config struct {
 	UpstreamAPIKey  string
 	UpstreamModels  []string
 
-	WebDir string // directory with the built SPA dists (web/apps)
+	WebDir string // web root with apps/, vendor/ and packages/ (no build step)
 }
 
 // FromEnv builds a Config from environment variables with defaults.
@@ -35,7 +35,7 @@ func FromEnv() Config {
 		UpstreamBaseURL: envOr("LLMP2_UPSTREAM_BASE_URL", "https://api.openai.com/v1"),
 		UpstreamAPIKey:  envOr("LLMP2_UPSTREAM_API_KEY", ""),
 		UpstreamModels:  envList("LLMP2_UPSTREAM_MODELS", []string{"gpt-4o-mini"}),
-		WebDir:          envOr("LLMP2_WEB_DIR", "./web/apps"),
+		WebDir:          envOr("LLMP2_WEB_DIR", "./web"),
 	}
 }
 

@@ -492,43 +492,42 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-// --- SPA hosting: built Lit apps from webDir, placeholder as fallback ---
+// --- SPA hosting: plain ES modules served directly from webDir (no build step) ---
+
+// staticDirs maps URL prefixes to subdirectories of webDir. The SPAs are
+// plain browser ES modules; "lit" is vendored under web/vendor and resolved
+// via import maps (see the apps' index.html).
+var staticDirs = []struct{ prefix, dir string }{
+	{"/vendor/", "vendor"},
+	{"/design-system/", "packages/design-system"},
+	{"/apps/", "apps"},
+}
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
-	prefix := strings.TrimSuffix(r.URL.Path, "/")
-	app, ok := spaApps[prefix]
-	if !ok {
-		// asset paths like /developer/assets/x.js
-		for p, a := range spaApps {
-			if p != "" && strings.HasPrefix(r.URL.Path, p+"/") {
-				prefix, app, ok = p, a, true
-				break
+	if s.webDir != "" {
+		for _, sd := range staticDirs {
+			if strings.HasPrefix(r.URL.Path, sd.prefix) {
+				http.StripPrefix(sd.prefix, http.FileServer(http.Dir(filepath.Join(s.webDir, sd.dir)))).ServeHTTP(w, r)
+				return
 			}
-		}
-		if !ok {
-			// everything else falls back to the login app (base "/")
-			prefix, app = "/", spaApps[""]
-			ok = true
 		}
 	}
 
+	prefix := strings.TrimSuffix(r.URL.Path, "/")
+	app, ok := spaApps[prefix]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	if s.webDir != "" {
-		dir := filepath.Join(s.webDir, app, "dist")
-		if _, err := os.Stat(dir); err == nil {
-			sub := r.URL.Path
-			if prefix != "" {
-				sub = strings.TrimPrefix(sub, prefix)
-			}
-			if sub == "" || sub == "/" {
-				http.ServeFile(w, r, filepath.Join(dir, "index.html"))
-				return
-			}
-			http.StripPrefix(prefix, http.FileServer(http.Dir(dir))).ServeHTTP(w, r)
+		index := filepath.Join(s.webDir, "apps", app, "index.html")
+		if _, err := os.Stat(index); err == nil {
+			http.ServeFile(w, r, index)
 			return
 		}
 	}
 
-	// fallback placeholder when the apps are not built yet
+	// fallback placeholder when webDir is not served
 	_, u, ok := s.session(r)
 	var nav string
 	if ok {
@@ -540,7 +539,7 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 		nav = `<nav><a href="/">Login</a></nav>`
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write([]byte("<!doctype html><html><head><title>llmp2</title></head><body><h1>llmp2</h1>" + nav + "<p>SPAs nicht gebaut – <code>npm run build</code> im Ordner web/ ausführen.</p></body></html>"))
+	_, _ = w.Write([]byte("<!doctype html><html><head><title>llmp2</title></head><body><h1>llmp2</h1>" + nav + "<p>Kein Web-Verzeichnis konfiguriert (LLMP2_WEB_DIR).</p></body></html>"))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
