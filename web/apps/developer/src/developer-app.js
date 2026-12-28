@@ -130,7 +130,7 @@ class DeveloperApp extends LitElement {
           <form @submit=${this.createKey}>
             <ll-input label="Name" value=${this.keyName || ''}
               @ll-input=${(e) => (this.keyName = e.detail)}></ll-input>
-            <ll-button type="primary">Key erstellen</ll-button>
+            <ll-button type="primary" submit>Key erstellen</ll-button>
           </form>
           ${this.error ? html`<div class="error">${this.error}</div>` : ''}
           ${this.newKey ? html`<div class="secret">${this.newKey.key}<br />
@@ -167,7 +167,7 @@ class DeveloperApp extends LitElement {
             </div>
             <ll-input label="Prompt" value=${this.testPrompt || ''}
               @ll-input=${(e) => (this.testPrompt = e.detail)}></ll-input>
-            <ll-button type="primary">Senden</ll-button>
+            <ll-button type="primary" submit>Senden</ll-button>
           </form>
           <div class="out">${this.testOutput || '…'}</div>
         </ll-card>

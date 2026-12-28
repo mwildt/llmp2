@@ -177,7 +177,7 @@ class AdminApp extends LitElement {
           <ll-input label="E-Mail" @ll-input=${(e) => (this.newUser = { ...this.newUser, email: e.detail })}></ll-input>
           <ll-input label="Passwort" type="password" @ll-input=${(e) => (this.newUser = { ...this.newUser, password: e.detail })}></ll-input>
           <ll-input label="Authorities (z.B. model:use,key:manage)" @ll-input=${(e) => (this.newUser = { ...this.newUser, authorities: e.detail })}></ll-input>
-          <ll-button type="primary">Anlegen</ll-button>
+          <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
       </ll-card>
       <ll-card heading="Users">
@@ -203,7 +203,7 @@ class AdminApp extends LitElement {
           <ll-input label="API-Key" type="password" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, apiKey: e.detail })}></ll-input>
           <ll-input label="Modelle (Komma)" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, models: e.detail })}></ll-input>
           <ll-input label="RPM (0 = ∞)" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, rpm: e.detail })}></ll-input>
-          <ll-button type="primary">Anlegen</ll-button>
+          <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
       </ll-card>
       <ll-card heading="Upstreams">
@@ -231,7 +231,7 @@ class AdminApp extends LitElement {
           <ll-input label="Modelle (Komma)" @ll-input=${(e) => (this.newGroup = { ...this.newGroup, models: e.detail })}></ll-input>
           <ll-input label="Strategie (priority / round-robin)" .value=${this.newGroup.strategy}
             @ll-input=${(e) => (this.newGroup = { ...this.newGroup, strategy: e.detail })}></ll-input>
-          <ll-button type="primary">Anlegen</ll-button>
+          <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
       </ll-card>
       <ll-card heading="Virtuelle Gruppen">
@@ -256,7 +256,7 @@ class AdminApp extends LitElement {
           <ll-input label="Modell" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, model: e.detail })}></ll-input>
           <ll-input label="Prompt / 1M" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, promptPer1m: e.detail })}></ll-input>
           <ll-input label="Completion / 1M" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, completionPer1m: e.detail })}></ll-input>
-          <ll-button type="primary">Speichern</ll-button>
+          <ll-button type="primary" submit>Speichern</ll-button>
         </form>
       </ll-card>
       <ll-card heading="Preise">

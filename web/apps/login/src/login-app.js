@@ -73,7 +73,7 @@ class LoginApp extends LitElement {
                   @ll-input=${(e) => (this.email = e.detail)}></ll-input>
                 <ll-input label="Passwort" type="password" value=${this.password || ''}
                   @ll-input=${(e) => (this.password = e.detail)}></ll-input>
-                <ll-button type="primary" ?disabled=${this.busy}>Login</ll-button>
+                <ll-button type="primary" submit ?disabled=${this.busy}>Login</ll-button>
               </form>
               ${this.error ? html`<div class="error">${this.error}</div>` : ''}
             </ll-card>`}
