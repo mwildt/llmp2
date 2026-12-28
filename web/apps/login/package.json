@@ -1,0 +1,8 @@
+{
+  "name": "llmp2-login",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "vite build", "dev": "vite" },
+  "dependencies": { "@llmp2/design-system": "*", "lit": "^3.2.0" },
+  "devDependencies": { "vite": "^6.0.0" }
+}
