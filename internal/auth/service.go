@@ -260,6 +260,21 @@ func contains(list []string, v string) bool {
 	return false
 }
 
+func (s *Service) DeleteUser(id string) error {
+	if err := s.store.DeleteUser(id); err != nil {
+		return err
+	}
+	s.cacheMu.Lock()
+	s.keyCache = map[string]cachedKey{}
+	s.cacheMu.Unlock()
+	return nil
+}
+
+// ListUsers returns all users (admin).
+func (s *Service) ListUsers() []User {
+	return s.store.ListUsers()
+}
+
 func newID(kind string) string {
 	return kind + "_" + randHex(8)
 }

@@ -41,6 +41,31 @@ func (s *MemoryStore) UpdateUser(u User) error {
 	return nil
 }
 
+func (s *MemoryStore) DeleteUser(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.users[id]; !ok {
+		return ErrNotFound
+	}
+	delete(s.users, id)
+	for hash, k := range s.keysByID {
+		if k.OwnerID == id {
+			delete(s.keysByID, hash)
+		}
+	}
+	for hash, k := range s.keys {
+		if k.OwnerID == id {
+			delete(s.keys, hash)
+		}
+	}
+	for token, sess := range s.sessions {
+		if sess.UserID == id {
+			delete(s.sessions, token)
+		}
+	}
+	return nil
+}
+
 func (s *MemoryStore) GetUser(id string) (User, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
