@@ -82,3 +82,15 @@ func matchPattern(pattern, want string) bool {
 	}
 	return true
 }
+
+// UserGroups returns the user's group memberships from "group:<name>"
+// authorities (the basis for model release).
+func UserGroups(u User) []string {
+	var out []string
+	for _, a := range u.Authorities {
+		if strings.HasPrefix(a, "group:") {
+			out = append(out, strings.TrimPrefix(a, "group:"))
+		}
+	}
+	return out
+}

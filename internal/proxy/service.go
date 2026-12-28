@@ -5,6 +5,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -61,7 +62,11 @@ func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 		if !auth.HasAuthority(u.Authorities, "model", "use") && !auth.HasAuthority(u.Authorities, "model", "*") {
 			return nil
 		}
-		return cfg.Models()
+		groups := auth.UserGroups(u)
+		if auth.HasAuthority(u.Authorities, "admin", "*") {
+			groups = append(groups, "*")
+		}
+		return cfg.ModelsForGroups(groups)
 	})
 	return s
 }
@@ -69,10 +74,10 @@ func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 // Config exposes the upstream configuration (admin).
 func (s *Service) Config() *ConfigService { return s.config }
 
-// Models returns the models available for a key context.
+// Models returns the public model names available for a key context.
 func (s *Service) Models(ctx auth.KeyContext) []string {
 	var out []string
-	for _, m := range s.config.Models() {
+	for _, m := range s.config.PublicNames() {
 		if s.auth.CanUseModel(ctx, m) {
 			out = append(out, m)
 		}
@@ -105,21 +110,30 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 		return
 	}
 
-	candidates := s.config.Candidates(req.Model)
-	if len(candidates) == 0 {
-		writeError(w, http.StatusNotFound, "invalid_request_error", "no upstream configured for model "+req.Model)
+	model, ok := s.config.ModelByPublicName(req.Model)
+	if !ok {
+		writeError(w, http.StatusNotFound, "invalid_request_error", "no model "+req.Model+" is onboarded or enabled")
+		return
+	}
+	provider, ok := s.config.GetProvider(model.ProviderID)
+	if !ok || !provider.Enabled {
+		writeError(w, http.StatusBadGateway, "upstream_error", "provider for model "+req.Model+" is unavailable")
 		return
 	}
 
 	start := time.Now()
-	up, used, err := s.dispatch(r.Context(), candidates, body)
+	up, err := s.dispatch(r.Context(), provider, model, body)
 	if err != nil {
+		if errors.Is(err, errProviderThrottled) {
+			writeThrottled(w, err.Error())
+			s.emit(ctx, req.Model, req.Stream, start, http.StatusTooManyRequests)
+			return
+		}
 		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
 		s.emit(ctx, req.Model, req.Stream, start, http.StatusBadGateway)
 		return
 	}
 	defer up.Body.Close()
-	_ = used
 
 	copyHeaders(w.Header(), up.Header)
 	w.Header().Del("Content-Length")
@@ -162,46 +176,38 @@ func writeThrottled(w http.ResponseWriter, msg string) {
 	writeError(w, http.StatusTooManyRequests, "rate_limit_error", msg)
 }
 
-// dispatch tries the candidates in order and fails over on retryable upstream
-// failures (network error, 429, 5xx). It only retries before any byte of the
-// response has been written to the client, so streaming responses stay intact.
-func (s *Service) dispatch(ctx context.Context, candidates []Upstream, body []byte) (*http.Response, Upstream, error) {
-	var lastErr error
-	for i, u := range candidates {
-		if !s.limiter.allowRequest("ups:"+u.ID, u.RPM) && i < len(candidates)-1 {
-			continue
-		}
-		resp, err := s.upstream(ctx, u, body)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		if retryable(resp.StatusCode) && i < len(candidates)-1 {
-			resp.Body.Close()
-			continue
-		}
-		return resp, u, nil
+// dispatch forwards the request to the model's provider, enforcing the
+// provider RPM limit and rewriting the public model name to the upstream model.
+func (s *Service) dispatch(ctx context.Context, provider Provider, model Model, body []byte) (*http.Response, error) {
+	if !s.limiter.allowRequest("prv:"+provider.ID, provider.RPM) {
+		return nil, errProviderThrottled
 	}
-	if lastErr != nil {
-		// all candidates failed on transport level; if the last response was
-		// retryable but the last candidate, dispatch returned above, so here
-		// we only have transport errors
-		return nil, Upstream{}, lastErr
+	reqBody, err := rewriteModel(body, model)
+	if err != nil {
+		return nil, err
 	}
-	return nil, Upstream{}, fmt.Errorf("proxy: no upstream available")
+	return s.upstream(ctx, provider, reqBody)
 }
 
-func retryable(status int) bool {
-	return status == http.StatusTooManyRequests || status >= 500
+// errProviderThrottled signals a provider-side RPM limit.
+var errProviderThrottled = fmt.Errorf("provider rate limit exceeded (rpm)")
+
+func rewriteModel(body []byte, model Model) ([]byte, error) {
+	var req map[string]any
+	if err := json.Unmarshal(body, &req); err != nil {
+		return nil, err
+	}
+	req["model"] = model.UpstreamModel
+	return json.Marshal(req)
 }
 
-func (s *Service) upstream(ctx context.Context, u Upstream, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(u.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
+func (s *Service) upstream(ctx context.Context, p Provider, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(p.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if key := s.config.Secret(u.ID); key != "" {
+	if key := s.config.Secret(p.ID); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	return s.client.Do(req)
@@ -280,5 +286,3 @@ func (s *Service) KeyFromRequest(r *http.Request) (auth.KeyContext, error) {
 	return s.auth.CheckKey(auth.SanitizeBearer(r.Header.Get("Authorization")))
 }
 
-// ModelNotFoundError reports a missing model id.
-var ModelNotFoundError = fmt.Errorf("proxy: model not found")

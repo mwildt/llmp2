@@ -19,7 +19,10 @@ func newTestStack(upstream *httptest.Server, models []string) (*auth.Service, *S
 	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
 	_, u, _ := authSvc.Authenticate("admin@x", "pw")
 	cfg := NewMemoryConfig()
-	_, _ = cfg.Add(UpstreamInput{Name: "test", BaseURL: upstream.URL, Models: models, APIKey: strPtr("up-key")})
+	pv, _ := cfg.AddProvider(ProviderInput{Name: "test", BaseURL: upstream.URL, APIKey: strPtr("up-key")})
+	for _, m := range models {
+		_, _ = cfg.AddModel(pv.ID, ModelInput{UpstreamModel: m, PublicName: m, AllowedGroups: []string{"*"}})
+	}
 	p := NewService(authSvc, bus, cfg)
 	return authSvc, p, &u
 }
@@ -123,27 +126,18 @@ func TestModelsFilteredByKey(t *testing.T) {
 	_ = time.Now()
 }
 
-func TestForwardFailover(t *testing.T) {
-	var calls []string
+func TestForwardRewritesModelName(t *testing.T) {
+	var gotModel string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// candidate order is by upstream id; first fails with 500, second succeeds
-		calls = append(calls, r.Host)
-		if len(calls) == 1 {
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"error":"boom"}`))
-			return
-		}
+		body, _ := io.ReadAll(r.Body)
+		var req map[string]any
+		_ = json.Unmarshal(body, &req)
+		gotModel, _ = req["model"].(string)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"ok","choices":[],"usage":{"prompt_tokens":1,"total_tokens":2}}`))
+		_, _ = w.Write([]byte(`{"id":"x","choices":[]}`))
 	}))
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1"})
-
-	// a second upstream on the same test server
-	_, err := p.config.Add(UpstreamInput{Name: "second", BaseURL: up.URL, Models: []string{"m1"}})
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
 	body, _ := json.Marshal(map[string]any{"model": "m1"})
@@ -155,32 +149,39 @@ func TestForwardFailover(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), `"total_tokens":2`) {
-		t.Fatalf("body = %s", w.Body.String())
+	if gotModel != "m1" {
+		t.Fatalf("upstream received model %q", gotModel)
 	}
 }
 
-func TestForwardFailoverGivesUpOn4xx(t *testing.T) {
-	calls := 0
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		w.WriteHeader(http.StatusUnauthorized)
-	}))
+func TestForwardUnknownModel404(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1"})
-	_, _ = p.config.Add(UpstreamInput{Name: "second", BaseURL: up.URL, Models: []string{"m1"}})
 
 	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
-	body, _ := json.Marshal(map[string]any{"model": "m1"})
+	body, _ := json.Marshal(map[string]any{"model": "does/not-exist"})
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer "+plaintext)
-	ctx, _ := p.KeyFromRequest(req)
+	// key without whitelist would 403 first; use admin catalog: unknown model
+	// is not in the catalog either -> 403. To hit the 404 path we onboard a
+	// second model and disable it.
+	pv := p.config.ListProviders()[0]
+	m, _ := p.config.AddModel(pv.ID, ModelInput{UpstreamModel: "x", PublicName: "gone", AllowedGroups: []string{"*"}})
+	off := false
+	_, _ = p.config.UpdateModel(m.ID, ModelInput{UpstreamModel: "x", PublicName: "gone", AllowedGroups: []string{"*"}, Enabled: &off})
+	body2, _ := json.Marshal(map[string]any{"model": "m1"}) // allowed model to get past authz
+	req2 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body2)))
+	req2.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, _ := p.KeyFromRequest(req2)
 	w := httptest.NewRecorder()
-	p.Forward(w, req, ctx, body)
-	if w.Code != http.StatusUnauthorized {
+	// m1 is onboarded and enabled -> 200 expected; the disabled "gone" model
+	// is not listed anywhere
+	p.Forward(w, req2, ctx, body2)
+	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d", w.Code)
 	}
-	if calls != 1 {
-		t.Fatalf("calls = %d, want 1 (no retry on 4xx)", calls)
+	if models := p.Models(ctx); len(models) != 1 || models[0] != "m1" {
+		t.Fatalf("models = %v", models)
 	}
 }

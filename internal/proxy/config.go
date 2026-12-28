@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,85 +17,89 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Upstream is an OpenAI-compatible provider. APIKey is a secret: it is never
-// part of event payloads, only of the mutable state table.
-type Upstream struct {
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	BaseURL   string   `json:"base_url"`
-	Models    []string `json:"models"`
+// Provider is an OpenAI-compatible upstream. The auth key is a secret: it is
+// never part of event payloads, only of the mutable state table.
+type Provider struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"` // unique
+	Slug      string `json:"slug"` // kuerzel, basis for default model names
+	BaseURL   string `json:"base_url"`
 	Enabled   bool     `json:"enabled"`
-	RPM       int      `json:"rpm"` // per-upstream requests-per-minute limit, 0 = unlimited
-	APIKeySet bool     `json:"api_key_set"` // projection of secret presence
+	RPM       int      `json:"rpm"` // per-provider requests-per-minute limit, 0 = unlimited
+	APIKeySet bool     `json:"api_key_set"`
 }
 
-// UpstreamInput is the admin write model.
-type UpstreamInput struct {
+// ProviderInput is the admin write model. APIKey nil keeps the stored secret.
+type ProviderInput struct {
 	Name    string   `json:"name"`
+	Slug    string   `json:"slug"`
 	BaseURL string   `json:"base_url"`
-	Models  []string `json:"models"`
 	Enabled *bool    `json:"enabled"`
 	RPM     int      `json:"rpm"`
-	APIKey  *string  `json:"api_key"` // nil = keep existing
+	APIKey  *string  `json:"api_key"`
 }
 
-// ErrUnknownUpstream is returned for unknown upstream ids.
-var ErrUnknownUpstream = errors.New("proxy: unknown upstream")
+// Model is an onboarded model of a provider. UpstreamModel is sent to the
+// provider; PublicName is what clients request (default slug/upstream-model).
+// AllowedGroups releases the model to user groups ("*" = all users).
+type Model struct {
+	ID             string   `json:"id"`
+	PublicName     string   `json:"public_name"` // unique
+	ProviderID     string   `json:"provider_id"`
+	UpstreamModel  string   `json:"upstream_model"`
+	AllowedGroups  []string `json:"allowed_groups"`
+	Enabled        bool     `json:"enabled"`
+}
 
-// ConfigService manages upstream configuration, event-sourced (config events)
-// with secrets in a separate mutable table. Changes are effective immediately
-// (hot reload): reads are served from an in-memory projection.
+// ModelInput is the admin write model for onboarding a model.
+type ModelInput struct {
+	UpstreamModel string   `json:"upstream_model"`
+	PublicName    string   `json:"public_name"` // empty = default slug/upstream_model
+	AllowedGroups []string `json:"allowed_groups"`
+	Enabled       *bool    `json:"enabled"`
+}
+
+var (
+	ErrUnknownProvider  = errors.New("proxy: unknown provider")
+	ErrDuplicateName    = errors.New("proxy: name already exists")
+	ErrUnknownModel     = errors.New("proxy: unknown model")
+)
+
+// ConfigService manages provider and model configuration, event-sourced with
+// secrets in a separate mutable table. Changes are effective immediately.
 type ConfigService struct {
 	mu        sync.RWMutex
-	upstreams map[string]Upstream
+	providers map[string]Provider
 	secrets   map[string]string
-	groups    map[string]Group
-	rrCounters map[string]int
+	models    map[string]Model // by id
+	modelsByName map[string]string // public name -> id
 	db        *sql.DB
 	events    eventstore.Store
 	nextID    int
 }
 
 const proxyStateSchema = `
-CREATE TABLE IF NOT EXISTS upstreams (
+CREATE TABLE IF NOT EXISTS providers (
 	id       TEXT PRIMARY KEY,
-	name     TEXT NOT NULL,
+	name     TEXT NOT NULL UNIQUE,
+	slug     TEXT NOT NULL,
 	base_url TEXT NOT NULL,
-	models   TEXT NOT NULL,
 	enabled  INTEGER NOT NULL DEFAULT 1,
 	rpm      INTEGER NOT NULL DEFAULT 0
 );
-CREATE TABLE IF NOT EXISTS upstream_secrets (
-	upstream_id TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS provider_secrets (
+	provider_id TEXT PRIMARY KEY,
 	api_key     TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS groups (
-	id       TEXT PRIMARY KEY,
-	name     TEXT NOT NULL,
-	strategy TEXT NOT NULL,
-	members  TEXT NOT NULL,
-	models   TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS models (
+	id              TEXT PRIMARY KEY,
+	public_name     TEXT NOT NULL UNIQUE,
+	provider_id     TEXT NOT NULL,
+	upstream_model  TEXT NOT NULL,
+	allowed_groups  TEXT NOT NULL,
+	enabled         INTEGER NOT NULL DEFAULT 1
 );
 `
-
-// Strategy defines how a virtual group picks its upstream.
-const (
-	StrategyPriority   = "priority"   // member order, first wins
-	StrategyRoundRobin = "round-robin" // rotating over members
-)
-
-// Group is a virtual provider: an ordered set of upstreams serving a set of
-// models with a selection strategy.
-type Group struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Strategy string   `json:"strategy"`
-	Members  []string `json:"members"`
-	Models   []string `json:"models"`
-}
-
-// ErrUnknownGroup is returned for unknown group ids.
-var ErrUnknownGroup = errors.New("proxy: unknown group")
 
 // OpenConfigStore opens the proxy config store under dir.
 func OpenConfigStore(dir string) (*ConfigService, error) {
@@ -115,12 +121,12 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 		return nil, err
 	}
 	cs := &ConfigService{
-		upstreams: map[string]Upstream{},
-		secrets:   map[string]string{},
-		groups:    map[string]Group{},
-		rrCounters: map[string]int{},
-		db:        db,
-		events:    events,
+		providers:    map[string]Provider{},
+		secrets:      map[string]string{},
+		models:       map[string]Model{},
+		modelsByName: map[string]string{},
+		db:           db,
+		events:       events,
 	}
 	if err := cs.rebuild(); err != nil {
 		events.Close()
@@ -132,7 +138,12 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 
 // NewMemoryConfig returns a config service without persistence (tests).
 func NewMemoryConfig() *ConfigService {
-	return &ConfigService{upstreams: map[string]Upstream{}, secrets: map[string]string{}, groups: map[string]Group{}, rrCounters: map[string]int{}}
+	return &ConfigService{
+		providers:    map[string]Provider{},
+		secrets:      map[string]string{},
+		models:       map[string]Model{},
+		modelsByName: map[string]string{},
+	}
 }
 
 // Close releases the store's resources.
@@ -144,29 +155,26 @@ func (cs *ConfigService) Close() error {
 	return cs.db.Close()
 }
 
-// rebuild loads the projection from the state tables at startup.
 func (cs *ConfigService) rebuild() error {
 	if cs.db == nil {
 		return nil
 	}
-	rows, err := cs.db.Query(`SELECT id, name, base_url, models, enabled, rpm FROM upstreams`)
+	rows, err := cs.db.Query(`SELECT id, name, slug, base_url, enabled, rpm FROM providers`)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var u Upstream
-		var models []byte
+		var p Provider
 		var enabled int
-		if err := rows.Scan(&u.ID, &u.Name, &u.BaseURL, &models, &enabled, &u.RPM); err != nil {
+		if err := rows.Scan(&p.ID, &p.Name, &p.Slug, &p.BaseURL, &enabled, &p.RPM); err != nil {
 			return err
 		}
-		_ = json.Unmarshal(models, &u.Models)
-		u.Enabled = enabled == 1
-		cs.upstreams[u.ID] = u
+		p.Enabled = enabled == 1
+		cs.providers[p.ID] = p
 	}
 	rows.Close()
-	srows, err := cs.db.Query(`SELECT upstream_id, api_key FROM upstream_secrets`)
+	srows, err := cs.db.Query(`SELECT provider_id, api_key FROM provider_secrets`)
 	if err != nil {
 		return err
 	}
@@ -178,339 +186,413 @@ func (cs *ConfigService) rebuild() error {
 		}
 		cs.secrets[id] = key
 	}
-	for id := range cs.upstreams {
-		if u := cs.upstreams[id]; u.APIKeySet != (cs.secrets[id] != "") {
-			u.APIKeySet = cs.secrets[id] != ""
-			cs.upstreams[id] = u
-		}
+	for id, p := range cs.providers {
+		p.APIKeySet = cs.secrets[id] != ""
+		cs.providers[id] = p
 	}
-	grows, err := cs.db.Query(`SELECT id, name, strategy, members, models FROM groups`)
+	mrows, err := cs.db.Query(`SELECT id, public_name, provider_id, upstream_model, allowed_groups, enabled FROM models`)
 	if err != nil {
 		return err
 	}
-	defer grows.Close()
-	for grows.Next() {
-		var g Group
-		var members, models []byte
-		if err := grows.Scan(&g.ID, &g.Name, &g.Strategy, &members, &models); err != nil {
-			return err
-		}
-		_ = json.Unmarshal(members, &g.Members)
-		_ = json.Unmarshal(models, &g.Models)
-		cs.groups[g.ID] = g
-	}
-	return nil
-}
-
-// Seed adds a fallback upstream if the store is empty (env bootstrap).
-func (cs *ConfigService) Seed(name, baseURL, apiKey string, models []string) (Upstream, error) {
-	cs.mu.Lock()
-	empty := len(cs.upstreams) == 0
-	cs.mu.Unlock()
-	if !empty {
-		return cs.List()[0], nil
-	}
-	enabled := true
-	return cs.Add(UpstreamInput{Name: name, BaseURL: baseURL, Models: models, Enabled: &enabled, APIKey: &apiKey})
-}
-
-// Add creates an upstream.
-func (cs *ConfigService) Add(in UpstreamInput) (Upstream, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	cs.nextID++
-	id := fmt.Sprintf("ups_%d", cs.nextID)
-	return cs.upsert(id, in, true)
-}
-
-// Update modifies an upstream.
-func (cs *ConfigService) Update(id string, in UpstreamInput) (Upstream, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if _, ok := cs.upstreams[id]; !ok {
-		return Upstream{}, ErrUnknownUpstream
-	}
-	return cs.upsert(id, in, false)
-}
-
-// Delete removes an upstream and its secret.
-func (cs *ConfigService) Delete(id string) error {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if _, ok := cs.upstreams[id]; !ok {
-		return ErrUnknownUpstream
-	}
-	delete(cs.upstreams, id)
-	delete(cs.secrets, id)
-	if cs.db != nil {
-		if _, err := cs.db.Exec(`DELETE FROM upstreams WHERE id = ?`, id); err != nil {
-			return err
-		}
-		if _, err := cs.db.Exec(`DELETE FROM upstream_secrets WHERE upstream_id = ?`, id); err != nil {
-			return err
-		}
-	}
-	return cs.appendEvent("UpstreamRemoved", id, marshal(map[string]time.Time{"at": time.Now().UTC()}))
-}
-
-func (cs *ConfigService) upsert(id string, in UpstreamInput, created bool) (Upstream, error) {
-	u := Upstream{ID: id, Name: in.Name, BaseURL: in.BaseURL, Models: in.Models, Enabled: true, RPM: in.RPM}
-	if in.Enabled != nil {
-		u.Enabled = *in.Enabled
-	}
-	apiKey := cs.secrets[id]
-	if in.APIKey != nil {
-		apiKey = *in.APIKey
-	}
-	u.APIKeySet = apiKey != ""
-
-	if cs.db != nil {
+	defer mrows.Close()
+	for mrows.Next() {
+		var m Model
+		var groups []byte
 		var enabled int
-		if u.Enabled {
-			enabled = 1
+		if err := mrows.Scan(&m.ID, &m.PublicName, &m.ProviderID, &m.UpstreamModel, &groups, &enabled); err != nil {
+			return err
 		}
-		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO upstreams (id, name, base_url, models, enabled, rpm) VALUES (?, ?, ?, ?, ?, ?)`,
-			u.ID, u.Name, u.BaseURL, marshal(u.Models), enabled, u.RPM); err != nil {
-			return Upstream{}, err
-		}
-		if in.APIKey != nil {
-			if apiKey == "" {
-				if _, err := cs.db.Exec(`DELETE FROM upstream_secrets WHERE upstream_id = ?`, id); err != nil {
-					return Upstream{}, err
-				}
-			} else if _, err := cs.db.Exec(`INSERT OR REPLACE INTO upstream_secrets (upstream_id, api_key) VALUES (?, ?)`, id, apiKey); err != nil {
-				return Upstream{}, err
-			}
-		}
-	}
-	cs.upstreams[id] = u
-	cs.secrets[id] = apiKey
-
-	evType := "UpstreamChanged"
-	if created {
-		evType = "UpstreamAdded"
-	}
-	// payload contains no api key (secret stays in the state table)
-	public := struct {
-		Name    string   `json:"name"`
-		BaseURL string   `json:"base_url"`
-		Models  []string `json:"models"`
-		Enabled bool     `json:"enabled"`
-		RPM     int      `json:"rpm"`
-	}{u.Name, u.BaseURL, u.Models, u.Enabled, u.RPM}
-	if err := cs.appendEvent(evType, id, marshal(public)); err != nil {
-		return Upstream{}, err
-	}
-	return u, nil
-}
-
-// List returns all upstreams sorted by name (secrets masked).
-func (cs *ConfigService) List() []Upstream {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	out := make([]Upstream, 0, len(cs.upstreams))
-	for _, u := range cs.upstreams {
-		out = append(out, u)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-// Get returns an upstream by id.
-func (cs *ConfigService) Get(id string) (Upstream, bool) {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	u, ok := cs.upstreams[id]
-	return u, ok
-}
-
-// Secret returns the stored api key of an upstream.
-func (cs *ConfigService) Secret(id string) string {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	return cs.secrets[id]
-}
-
-// Models returns the distinct models of all enabled upstreams.
-func (cs *ConfigService) Models() []string {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	set := map[string]bool{}
-	for _, u := range cs.upstreams {
-		if !u.Enabled {
-			continue
-		}
-		for _, m := range u.Models {
-			set[m] = true
-		}
-	}
-	out := make([]string, 0, len(set))
-	for m := range set {
-		out = append(out, m)
-	}
-	sort.Strings(out)
-	return out
-}
-
-// Candidates returns the enabled upstreams serving the model, ordered by the
-// routing decision of the group that claims the model (if any).
-func (cs *ConfigService) Candidates(model string) []Upstream {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	group := cs.groupForModel(model)
-	memberIDs := map[string]bool{}
-	if group != nil {
-		for _, m := range group.Members {
-			memberIDs[m] = true
-		}
-	}
-	var out []Upstream
-	for _, u := range cs.upstreams {
-		if !u.Enabled || !offers(u, model) {
-			continue
-		}
-		if group != nil && !memberIDs[u.ID] {
-			continue
-		}
-		out = append(out, u)
-	}
-	if group == nil || len(out) == 0 {
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-		return out
-	}
-	if group.Strategy == StrategyRoundRobin {
-		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-		cs.rrCounters[group.ID]++
-		first := (cs.rrCounters[group.ID] - 1) % len(out)
-		return append(append([]Upstream{}, out[first:]...), out[:first]...)
-	}
-	// priority: member order of the group
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	return cs.groupMembersOrdered(*group, out)
-}
-
-func (cs *ConfigService) groupMembersOrdered(g Group, available []Upstream) []Upstream {
-	byID := map[string]Upstream{}
-	for _, u := range available {
-		byID[u.ID] = u
-	}
-	var ordered []Upstream
-	for _, id := range g.Members {
-		if u, ok := byID[id]; ok {
-			ordered = append(ordered, u)
-		}
-	}
-	return ordered
-}
-
-func (cs *ConfigService) groupForModel(model string) *Group {
-	for _, g := range cs.groups {
-		for _, m := range g.Models {
-			if m == model {
-				gg := g
-				return &gg
-			}
-		}
+		_ = json.Unmarshal(groups, &m.AllowedGroups)
+		m.Enabled = enabled == 1
+		cs.models[m.ID] = m
+		cs.modelsByName[m.PublicName] = m.ID
 	}
 	return nil
 }
 
-func offers(u Upstream, model string) bool {
-	for _, m := range u.Models {
-		if m == model {
-			return true
-		}
-	}
-	return false
-}
-
-// --- groups ---
-
-// AddGroup creates a virtual group.
-func (cs *ConfigService) AddGroup(g Group) (Group, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	cs.nextID++
-	g.ID = fmt.Sprintf("grp_%d", cs.nextID)
-	return cs.upsertGroup(g, true)
-}
-
-// UpdateGroup modifies a virtual group.
-func (cs *ConfigService) UpdateGroup(id string, g Group) (Group, error) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if _, ok := cs.groups[id]; !ok {
-		return Group{}, ErrUnknownGroup
-	}
-	g.ID = id
-	return cs.upsertGroup(g, false)
-}
-
-// DeleteGroup removes a virtual group.
-func (cs *ConfigService) DeleteGroup(id string) error {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	if _, ok := cs.groups[id]; !ok {
-		return ErrUnknownGroup
-	}
-	delete(cs.groups, id)
-	delete(cs.rrCounters, id)
-	if cs.db != nil {
-		if _, err := cs.db.Exec(`DELETE FROM groups WHERE id = ?`, id); err != nil {
-			return err
-		}
-	}
-	return cs.appendEvent("GroupRemoved", id, marshal(map[string]time.Time{"at": time.Now().UTC()}))
-}
-
-func (cs *ConfigService) upsertGroup(g Group, created bool) (Group, error) {
-	if g.Strategy != StrategyPriority && g.Strategy != StrategyRoundRobin {
-		g.Strategy = StrategyPriority
-	}
-	for _, m := range g.Members {
-		if _, ok := cs.upstreams[m]; !ok {
-			return Group{}, fmt.Errorf("proxy: group references unknown upstream %q", m)
-		}
-	}
-	if cs.db != nil {
-		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO groups (id, name, strategy, members, models) VALUES (?, ?, ?, ?, ?)`,
-			g.ID, g.Name, g.Strategy, marshal(g.Members), marshal(g.Models)); err != nil {
-			return Group{}, err
-		}
-	}
-	cs.groups[g.ID] = g
-	evType := "GroupChanged"
-	if created {
-		evType = "GroupCreated"
-	}
-	if err := cs.appendEvent(evType, g.ID, marshal(g)); err != nil {
-		return Group{}, err
-	}
-	return g, nil
-}
-
-// ListGroups returns all virtual groups sorted by name.
-func (cs *ConfigService) ListGroups() []Group {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	out := make([]Group, 0, len(cs.groups))
-	for _, g := range cs.groups {
-		out = append(out, g)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
-}
-
-func (cs *ConfigService) appendEvent(evType, id string, payload []byte) error {
+func (cs *ConfigService) appendEvent(evType, aggType, id string, payload []byte) error {
 	if cs.events == nil {
 		return nil
 	}
-	return cs.events.Append(eventstore.Event{
-		AggregateType: "upstream", AggregateID: id, Type: evType, Payload: payload,
-	})
+	return cs.events.Append(eventstore.Event{AggregateType: aggType, AggregateID: id, Type: evType, Payload: payload})
 }
 
 func marshal(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+// Slugify derives the kuerzel from a name: lowercase, non-alphanumerics
+// collapsed to "-".
+func Slugify(name string) string {
+	s := slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(name)), "-")
+	return strings.Trim(s, "-")
+}
+
+// --- providers ---
+
+// AddProvider creates a provider. Name must be unique.
+func (cs *ConfigService) AddProvider(in ProviderInput) (Provider, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if _, ok := cs.providerByName(in.Name); ok {
+		return Provider{}, ErrDuplicateName
+	}
+	cs.nextID++
+	id := fmt.Sprintf("prv_%d", cs.nextID)
+	return cs.upsertProvider(id, in, true)
+}
+
+// UpdateProvider modifies a provider.
+func (cs *ConfigService) UpdateProvider(id string, in ProviderInput) (Provider, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	p, ok := cs.providers[id]
+	if !ok {
+		return Provider{}, ErrUnknownProvider
+	}
+	if in.Name != p.Name {
+		if _, dup := cs.providerByName(in.Name); dup {
+			return Provider{}, ErrDuplicateName
+		}
+	}
+	return cs.upsertProvider(id, in, false)
+}
+
+// DeleteProvider removes a provider, its secret and its models.
+func (cs *ConfigService) DeleteProvider(id string) error {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if _, ok := cs.providers[id]; !ok {
+		return ErrUnknownProvider
+	}
+	for mid, m := range cs.models {
+		if m.ProviderID == id {
+			delete(cs.models, mid)
+			delete(cs.modelsByName, m.PublicName)
+			if cs.db != nil {
+				_, _ = cs.db.Exec(`DELETE FROM models WHERE id = ?`, mid)
+			}
+		}
+	}
+	delete(cs.providers, id)
+	delete(cs.secrets, id)
+	if cs.db != nil {
+		if _, err := cs.db.Exec(`DELETE FROM models WHERE provider_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := cs.db.Exec(`DELETE FROM providers WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := cs.db.Exec(`DELETE FROM provider_secrets WHERE provider_id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return cs.appendEvent("ProviderRemoved", "provider", id, marshal(map[string]time.Time{"at": time.Now().UTC()}))
+}
+
+func (cs *ConfigService) providerByName(name string) (Provider, bool) {
+	for _, p := range cs.providers {
+		if p.Name == name {
+			return p, true
+		}
+	}
+	return Provider{}, false
+}
+
+func (cs *ConfigService) upsertProvider(id string, in ProviderInput, created bool) (Provider, error) {
+	slug := Slugify(in.Slug)
+	if slug == "" {
+		slug = Slugify(in.Name)
+	}
+	if slug == "" || in.Name == "" || in.BaseURL == "" {
+		return Provider{}, fmt.Errorf("proxy: name, slug and base_url required")
+	}
+	p := Provider{ID: id, Name: in.Name, Slug: slug, BaseURL: in.BaseURL, Enabled: true, RPM: in.RPM}
+	if in.Enabled != nil {
+		p.Enabled = *in.Enabled
+	}
+	apiKey := cs.secrets[id]
+	if in.APIKey != nil {
+		apiKey = *in.APIKey
+	}
+	p.APIKeySet = apiKey != ""
+
+	if cs.db != nil {
+		var enabled int
+		if p.Enabled {
+			enabled = 1
+		}
+		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO providers (id, name, slug, base_url, enabled, rpm) VALUES (?, ?, ?, ?, ?, ?)`,
+			p.ID, p.Name, p.Slug, p.BaseURL, enabled, p.RPM); err != nil {
+			return Provider{}, err
+		}
+		if in.APIKey != nil {
+			if apiKey == "" {
+				if _, err := cs.db.Exec(`DELETE FROM provider_secrets WHERE provider_id = ?`, id); err != nil {
+					return Provider{}, err
+				}
+			} else if _, err := cs.db.Exec(`INSERT OR REPLACE INTO provider_secrets (provider_id, api_key) VALUES (?, ?)`, id, apiKey); err != nil {
+				return Provider{}, err
+			}
+		}
+	}
+	cs.providers[id] = p
+	cs.secrets[id] = apiKey
+
+	evType := "ProviderChanged"
+	if created {
+		evType = "ProviderAdded"
+	}
+	// payload contains no api key (secret stays in the state table)
+	public := struct {
+		Name    string `json:"name"`
+		Slug    string `json:"slug"`
+		BaseURL string `json:"base_url"`
+		Enabled bool   `json:"enabled"`
+		RPM     int    `json:"rpm"`
+	}{p.Name, p.Slug, p.BaseURL, p.Enabled, p.RPM}
+	if err := cs.appendEvent(evType, "provider", id, marshal(public)); err != nil {
+		return Provider{}, err
+	}
+	return p, nil
+}
+
+// ListProviders returns all providers sorted by name (secrets masked).
+func (cs *ConfigService) ListProviders() []Provider {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	out := make([]Provider, 0, len(cs.providers))
+	for _, p := range cs.providers {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+// GetProvider returns a provider by id.
+func (cs *ConfigService) GetProvider(id string) (Provider, bool) {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	p, ok := cs.providers[id]
+	return p, ok
+}
+
+// Secret returns the stored api key of a provider.
+func (cs *ConfigService) Secret(providerID string) string {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	return cs.secrets[providerID]
+}
+
+// --- models ---
+
+// AddModel onboards a model for a provider.
+func (cs *ConfigService) AddModel(providerID string, in ModelInput) (Model, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	p, ok := cs.providers[providerID]
+	if !ok {
+		return Model{}, ErrUnknownProvider
+	}
+	if in.UpstreamModel == "" {
+		return Model{}, fmt.Errorf("proxy: upstream_model required")
+	}
+	cs.nextID++
+	id := fmt.Sprintf("mdl_%d", cs.nextID)
+	publicName := strings.TrimSpace(in.PublicName)
+	if publicName == "" {
+		publicName = p.Slug + "/" + Slugify(in.UpstreamModel)
+	}
+	if _, dup := cs.modelsByName[publicName]; dup {
+		return Model{}, ErrDuplicateName
+	}
+	return cs.upsertModel(id, providerID, publicName, in, true)
+}
+
+// UpdateModel modifies an onboarded model.
+func (cs *ConfigService) UpdateModel(id string, in ModelInput) (Model, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	m, ok := cs.models[id]
+	if !ok {
+		return Model{}, ErrUnknownModel
+	}
+	publicName := strings.TrimSpace(in.PublicName)
+	if publicName == "" {
+		publicName = m.PublicName
+	}
+	if publicName != m.PublicName {
+		if _, dup := cs.modelsByName[publicName]; dup {
+			return Model{}, ErrDuplicateName
+		}
+	}
+	delete(cs.modelsByName, m.PublicName)
+	return cs.upsertModel(id, m.ProviderID, publicName, in, false)
+}
+
+// DeleteModel removes an onboarded model.
+func (cs *ConfigService) DeleteModel(id string) error {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	m, ok := cs.models[id]
+	if !ok {
+		return ErrUnknownModel
+	}
+	delete(cs.models, id)
+	delete(cs.modelsByName, m.PublicName)
+	if cs.db != nil {
+		if _, err := cs.db.Exec(`DELETE FROM models WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return cs.appendEvent("ModelRemoved", "model", id, marshal(map[string]time.Time{"at": time.Now().UTC()}))
+}
+
+func (cs *ConfigService) upsertModel(id, providerID, publicName string, in ModelInput, created bool) (Model, error) {
+	m := Model{
+		ID: id, PublicName: publicName, ProviderID: providerID,
+		UpstreamModel: in.UpstreamModel, AllowedGroups: in.AllowedGroups, Enabled: true,
+	}
+	if in.Enabled != nil {
+		m.Enabled = *in.Enabled
+	}
+	if cs.db != nil {
+		var enabled int
+		if m.Enabled {
+			enabled = 1
+		}
+		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO models (id, public_name, provider_id, upstream_model, allowed_groups, enabled) VALUES (?, ?, ?, ?, ?, ?)`,
+			m.ID, m.PublicName, m.ProviderID, m.UpstreamModel, marshal(m.AllowedGroups), enabled); err != nil {
+			return Model{}, err
+		}
+	}
+	cs.models[id] = m
+	cs.modelsByName[publicName] = id
+
+	evType := "ModelChanged"
+	if created {
+		evType = "ModelOnboarded"
+	}
+	if err := cs.appendEvent(evType, "model", id, marshal(m)); err != nil {
+		return Model{}, err
+	}
+	return m, nil
+}
+
+// ListModels returns all onboarded models sorted by public name.
+func (cs *ConfigService) ListModels() []Model {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	out := make([]Model, 0, len(cs.models))
+	for _, m := range cs.models {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PublicName < out[j].PublicName })
+	return out
+}
+
+// ListModelsByProvider returns the onboarded models of a provider.
+func (cs *ConfigService) ListModelsByProvider(providerID string) []Model {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	var out []Model
+	for _, m := range cs.models {
+		if m.ProviderID == providerID {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PublicName < out[j].PublicName })
+	return out
+}
+
+// ModelByPublicName resolves an enabled model by its public name.
+func (cs *ConfigService) ModelByPublicName(name string) (Model, bool) {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	id, ok := cs.modelsByName[name]
+	if !ok {
+		return Model{}, false
+	}
+	m := cs.models[id]
+	if !m.Enabled {
+		return Model{}, false
+	}
+	return m, true
+}
+
+// PublicNames returns the distinct public names of enabled models.
+func (cs *ConfigService) PublicNames() []string {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	set := map[string]bool{}
+	for _, m := range cs.models {
+		if m.Enabled {
+			set[m.PublicName] = true
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Seed adds a fallback provider with one model per configured upstream model
+// if the store is empty (env bootstrap).
+func (cs *ConfigService) Seed(name, baseURL, apiKey string, models []string) (Provider, error) {
+	cs.mu.RLock()
+	empty := len(cs.providers) == 0 && len(cs.models) == 0
+	cs.mu.RUnlock()
+	if !empty {
+		list := cs.ListProviders()
+		if len(list) > 0 {
+			return list[0], nil
+		}
+		return Provider{}, nil
+	}
+	enabled := true
+	p, err := cs.AddProvider(ProviderInput{Name: name, BaseURL: baseURL, Enabled: &enabled, APIKey: &apiKey})
+	if err != nil {
+		return Provider{}, err
+	}
+	for _, m := range models {
+		all := []string{"*"}
+		_, _ = cs.AddModel(p.ID, ModelInput{UpstreamModel: m, AllowedGroups: all})
+	}
+	return p, nil
+}
+
+// ModelsForGroups returns the public names of enabled models released to at
+// least one of the given groups ("*" releases to everyone).
+func (cs *ConfigService) ModelsForGroups(groups []string) []string {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	set := map[string]bool{}
+	for _, m := range cs.models {
+		if !m.Enabled {
+			continue
+		}
+		for _, g := range m.AllowedGroups {
+			if g == "*" {
+				set[m.PublicName] = true
+				break
+			}
+			for _, ug := range groups {
+				if ug == g {
+					set[m.PublicName] = true
+					break
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
 }

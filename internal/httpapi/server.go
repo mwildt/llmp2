@@ -4,6 +4,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -89,15 +90,16 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/users/{id}/authorities", s.requireAdmin(s.handleAdminSetAuthorities))
 	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAdmin(s.handleAdminDeleteUser))
 
-	s.mux.HandleFunc("GET /api/admin/upstreams", s.requireAdmin(s.handleListUpstreams))
-	s.mux.HandleFunc("POST /api/admin/upstreams", s.requireAdmin(s.handleCreateUpstream))
-	s.mux.HandleFunc("PUT /api/admin/upstreams/{id}", s.requireAdmin(s.handleUpdateUpstream))
-	s.mux.HandleFunc("DELETE /api/admin/upstreams/{id}", s.requireAdmin(s.handleDeleteUpstream))
+	s.mux.HandleFunc("GET /api/admin/providers", s.requireAdmin(s.handleListProviders))
+	s.mux.HandleFunc("POST /api/admin/providers", s.requireAdmin(s.handleCreateProvider))
+	s.mux.HandleFunc("PUT /api/admin/providers/{id}", s.requireAdmin(s.handleUpdateProvider))
+	s.mux.HandleFunc("DELETE /api/admin/providers/{id}", s.requireAdmin(s.handleDeleteProvider))
 
-	s.mux.HandleFunc("GET /api/admin/groups", s.requireAdmin(s.handleListGroups))
-	s.mux.HandleFunc("POST /api/admin/groups", s.requireAdmin(s.handleCreateGroup))
-	s.mux.HandleFunc("PUT /api/admin/groups/{id}", s.requireAdmin(s.handleUpdateGroup))
-	s.mux.HandleFunc("DELETE /api/admin/groups/{id}", s.requireAdmin(s.handleDeleteGroup))
+	s.mux.HandleFunc("GET /api/admin/models", s.requireAdmin(s.handleListModels))
+	s.mux.HandleFunc("GET /api/admin/providers/{id}/models", s.requireAdmin(s.handleListProviderModels))
+	s.mux.HandleFunc("POST /api/admin/providers/{id}/models", s.requireAdmin(s.handleOnboardModel))
+	s.mux.HandleFunc("PUT /api/admin/models/{id}", s.requireAdmin(s.handleUpdateModel))
+	s.mux.HandleFunc("DELETE /api/admin/models/{id}", s.requireAdmin(s.handleDeleteModel))
 
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
@@ -360,89 +362,119 @@ func (s *Server) handleSetPrice(w http.ResponseWriter, r *http.Request, _ auth.U
 	writeJSON(w, http.StatusOK, p)
 }
 
-// --- upstream management (admin) ---
+// --- provider & model management (admin) ---
 
-func (s *Server) handleListUpstreams(w http.ResponseWriter, _ *http.Request, _ auth.User) {
-	writeJSON(w, http.StatusOK, s.proxy.Config().List())
+func (s *Server) handleListProviders(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.proxy.Config().ListProviders())
 }
 
-func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request, actor auth.User) {
-	var in proxy.UpstreamInput
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.BaseURL == "" || len(in.Models) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, base_url and models required"})
+func (s *Server) handleCreateProvider(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var in proxy.ProviderInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.BaseURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and base_url required"})
 		return
 	}
-	u, err := s.proxy.Config().Add(in)
+	p, err := s.proxy.Config().AddProvider(in)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		status := http.StatusInternalServerError
+		if errors.Is(err, proxy.ErrDuplicateName) {
+			status = http.StatusConflict
+		} else if status == http.StatusInternalServerError && err.Error() != "" && strings.Contains(err.Error(), "required") {
+			status = http.StatusBadRequest
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	s.audit(actor.Email, "upstream.created", u.ID)
-	writeJSON(w, http.StatusCreated, u)
+	s.audit(actor.Email, "provider.created", p.ID)
+	writeJSON(w, http.StatusCreated, p)
 }
 
-func (s *Server) handleUpdateUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
-	var in proxy.UpstreamInput
+func (s *Server) handleUpdateProvider(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var in proxy.ProviderInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	u, err := s.proxy.Config().Update(r.PathValue("id"), in)
+	p, err := s.proxy.Config().UpdateProvider(r.PathValue("id"), in)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		status := http.StatusNotFound
+		if errors.Is(err, proxy.ErrDuplicateName) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, u)
+	s.audit(actor.Email, "provider.changed", p.ID)
+	writeJSON(w, http.StatusOK, p)
 }
 
-func (s *Server) handleDeleteUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
-	if err := s.proxy.Config().Delete(r.PathValue("id")); err != nil {
+func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	if err := s.proxy.Config().DeleteProvider(r.PathValue("id")); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(actor.Email, "provider.removed", r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// --- group management (admin) ---
-
-func (s *Server) handleListGroups(w http.ResponseWriter, _ *http.Request, _ auth.User) {
-	writeJSON(w, http.StatusOK, s.proxy.Config().ListGroups())
+func (s *Server) handleListModels(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.proxy.Config().ListModels())
 }
 
-func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request, actor auth.User) {
-	var g proxy.Group
-	if err := json.NewDecoder(r.Body).Decode(&g); err != nil || g.Name == "" || len(g.Members) == 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and members required"})
+func (s *Server) handleListProviderModels(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	if _, ok := s.proxy.Config().GetProvider(r.PathValue("id")); !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "provider not found"})
 		return
 	}
-	created, err := s.proxy.Config().AddGroup(g)
+	writeJSON(w, http.StatusOK, s.proxy.Config().ListModelsByProvider(r.PathValue("id")))
+}
+
+func (s *Server) handleOnboardModel(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var in proxy.ModelInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.UpstreamModel == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "upstream_model required"})
+		return
+	}
+	m, err := s.proxy.Config().AddModel(r.PathValue("id"), in)
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		status := http.StatusBadRequest
+		if errors.Is(err, proxy.ErrUnknownProvider) {
+			status = http.StatusNotFound
+		} else if errors.Is(err, proxy.ErrDuplicateName) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	s.audit(actor.Email, "group.created", created.ID)
-	writeJSON(w, http.StatusCreated, created)
+	s.audit(actor.Email, "model.onboarded", m.ID)
+	writeJSON(w, http.StatusCreated, m)
 }
 
-func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request, _ auth.User) {
-	var g proxy.Group
-	if err := json.NewDecoder(r.Body).Decode(&g); err != nil {
+func (s *Server) handleUpdateModel(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var in proxy.ModelInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
 		return
 	}
-	updated, err := s.proxy.Config().UpdateGroup(r.PathValue("id"), g)
+	m, err := s.proxy.Config().UpdateModel(r.PathValue("id"), in)
 	if err != nil {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		status := http.StatusNotFound
+		if errors.Is(err, proxy.ErrDuplicateName) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	s.audit(actor.Email, "model.changed", m.ID)
+	writeJSON(w, http.StatusOK, m)
 }
 
-func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request, _ auth.User) {
-	if err := s.proxy.Config().DeleteGroup(r.PathValue("id")); err != nil {
+func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	if err := s.proxy.Config().DeleteModel(r.PathValue("id")); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(actor.Email, "model.removed", r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
 }
 
