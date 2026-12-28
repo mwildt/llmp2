@@ -101,13 +101,14 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 	}
 
 	start := time.Now()
-	up, err := s.upstream(r.Context(), candidates[0], body)
+	up, used, err := s.dispatch(r.Context(), candidates, body)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
 		s.emit(ctx, req.Model, req.Stream, start, http.StatusBadGateway)
 		return
 	}
 	defer up.Body.Close()
+	_ = used
 
 	copyHeaders(w.Header(), up.Header)
 	w.Header().Del("Content-Length")
@@ -131,6 +132,36 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 		}
 	}
 	s.emitWithUsage(ctx, req.Model, req.Stream, usage, start, up.StatusCode)
+}
+
+// dispatch tries the candidates in order and fails over on retryable upstream
+// failures (network error, 429, 5xx). It only retries before any byte of the
+// response has been written to the client, so streaming responses stay intact.
+func (s *Service) dispatch(ctx context.Context, candidates []Upstream, body []byte) (*http.Response, Upstream, error) {
+	var lastErr error
+	for i, u := range candidates {
+		resp, err := s.upstream(ctx, u, body)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if retryable(resp.StatusCode) && i < len(candidates)-1 {
+			resp.Body.Close()
+			continue
+		}
+		return resp, u, nil
+	}
+	if lastErr != nil {
+		// all candidates failed on transport level; if the last response was
+		// retryable but the last candidate, dispatch returned above, so here
+		// we only have transport errors
+		return nil, Upstream{}, lastErr
+	}
+	return nil, Upstream{}, fmt.Errorf("proxy: no upstream available")
+}
+
+func retryable(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
 }
 
 func (s *Service) upstream(ctx context.Context, u Upstream, body []byte) (*http.Response, error) {

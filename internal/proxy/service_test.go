@@ -122,3 +122,65 @@ func TestModelsFilteredByKey(t *testing.T) {
 	}
 	_ = time.Now()
 }
+
+func TestForwardFailover(t *testing.T) {
+	var calls []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// candidate order is by upstream id; first fails with 500, second succeeds
+		calls = append(calls, r.Host)
+		if len(calls) == 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"boom"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[],"usage":{"prompt_tokens":1,"total_tokens":2}}`))
+	}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1"})
+
+	// a second upstream on the same test server
+	_, err := p.config.Add(UpstreamInput{Name: "second", BaseURL: up.URL, Models: []string{"m1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	body, _ := json.Marshal(map[string]any{"model": "m1"})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, _ := p.KeyFromRequest(req)
+	w := httptest.NewRecorder()
+	p.Forward(w, req, ctx, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"total_tokens":2`) {
+		t.Fatalf("body = %s", w.Body.String())
+	}
+}
+
+func TestForwardFailoverGivesUpOn4xx(t *testing.T) {
+	calls := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1"})
+	_, _ = p.config.Add(UpstreamInput{Name: "second", BaseURL: up.URL, Models: []string{"m1"}})
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	body, _ := json.Marshal(map[string]any{"model": "m1"})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, _ := p.KeyFromRequest(req)
+	w := httptest.NewRecorder()
+	p.Forward(w, req, ctx, body)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1 (no retry on 4xx)", calls)
+	}
+}
