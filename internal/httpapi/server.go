@@ -46,6 +46,11 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/stats", s.requireSession(s.handleStats))
 
+	s.mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
+	s.mux.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/authorities", s.requireAdmin(s.handleAdminSetAuthorities))
+	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAdmin(s.handleAdminDeleteUser))
+
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("/", s.handleSPA)
@@ -179,6 +184,89 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request, u auth.
 		}
 	}
 	if err := s.auth.RevokeKey(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) requireAdmin(fn func(w http.ResponseWriter, r *http.Request, u auth.User)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, u, ok := s.session(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if !auth.HasAuthority(u.Authorities, "admin", "*") && !auth.HasAuthority(u.Authorities, "user", "manage") {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin only"})
+			return
+		}
+		fn(w, r, u)
+	}
+}
+
+func (s *Server) handleAdminListUsers(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	users := s.auth.ListUsers()
+	type userView struct {
+		ID          string    `json:"id"`
+		Email       string    `json:"email"`
+		Authorities []string  `json:"authorities"`
+		CreatedAt   time.Time `json:"created_at"`
+	}
+	out := make([]userView, 0, len(users))
+	for _, u := range users {
+		out = append(out, userView{ID: u.ID, Email: u.Email, Authorities: u.Authorities, CreatedAt: u.CreatedAt})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	var req struct {
+		Email       string   `json:"email"`
+		Password    string   `json:"password"`
+		Authorities []string `json:"authorities"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Email == "" || req.Password == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email and password required"})
+		return
+	}
+	u, err := s.auth.CreateUser(req.Email, req.Password, req.Authorities)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": u.ID, "email": u.Email, "authorities": u.Authorities})
+}
+
+func (s *Server) handleAdminSetAuthorities(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	id := r.PathValue("id")
+	u, ok := s.auth.UserByID(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	var req struct {
+		Authorities []string `json:"authorities"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "authorities required"})
+		return
+	}
+	u.Authorities = req.Authorities
+	if err := s.auth.UpdateUser(u); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "email": u.Email, "authorities": u.Authorities})
+}
+
+func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, admin auth.User) {
+	id := r.PathValue("id")
+	if id == admin.ID {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot delete yourself"})
+		return
+	}
+	if err := s.auth.DeleteUser(id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}

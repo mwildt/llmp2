@@ -275,6 +275,16 @@ func (s *Service) ListUsers() []User {
 	return s.store.ListUsers()
 }
 
+// UserByID resolves a user by id.
+func (s *Service) UserByID(id string) (User, bool) {
+	return s.store.GetUser(id)
+}
+
+// UpdateUser persists authority changes.
+func (s *Service) UpdateUser(u User) error {
+	return s.store.UpdateUser(u)
+}
+
 func newID(kind string) string {
 	return kind + "_" + randHex(8)
 }
