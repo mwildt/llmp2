@@ -1,0 +1,178 @@
+import { LitElement, html, css } from 'lit';
+import '@llmp2/design-system';
+import { api, hasAuthority } from './api.js';
+
+class DeveloperApp extends LitElement {
+  static properties = {
+    user: { type: Object },
+    keys: { type: Array },
+    newKey: { type: Object },   // {key, prefix} nach Erstellung
+    keyName: { type: String },
+    models: { type: Array },
+    selectedKey: { type: String },
+    testModel: { type: String },
+    testPrompt: { type: String },
+    testOutput: { type: String },
+    error: { type: String },
+  };
+
+  static styles = css`
+    :host { display: block; min-height: 100vh; background: var(--ll-bg); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; padding: 1.5rem; max-width: 1200px; margin: 0 auto; }
+    .secret { background: var(--ll-surface-2); padding: 0.75rem; border-radius: var(--ll-radius);
+      font-family: monospace; word-break: break-all; margin: 0.75rem 0; border: 1px dashed var(--ll-warning); }
+    form { display: grid; gap: 0.5rem; }
+    .row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    select { background: var(--ll-bg); color: var(--ll-text); border: 1px solid var(--ll-border);
+      border-radius: var(--ll-radius); padding: 0.5rem; }
+    .out { background: var(--ll-bg); border: 1px solid var(--ll-border); border-radius: var(--ll-radius);
+      padding: 0.75rem; min-height: 3rem; white-space: pre-wrap; font-size: 0.9rem; margin-top: 0.75rem; }
+    .error { color: var(--ll-danger); font-size: 0.85rem; margin-top: 0.5rem; }
+    .muted { color: var(--ll-text-muted); font-size: 0.85rem; }
+  `;
+
+  async connectedCallback() {
+    super.connectedCallback();
+    try {
+      this.user = await api('/api/me');
+      await this.refreshKeys();
+      await this.refreshModels();
+    } catch {}
+  }
+
+  async refreshKeys() { this.keys = await api('/api/keys'); }
+  async refreshModels() {
+    if (!this.selectedKey) return;
+    const res = await fetch('/v1/models', { credentials: 'same-origin',
+      headers: { Authorization: 'Bearer ' + this.selectedKey } });
+    if (!res.ok) { this.models = []; return; }
+    const body = await res.json();
+    this.models = (body.data || []).map((m) => m.id);
+    if (this.models.length && !this.models.includes(this.testModel)) this.testModel = this.models[0];
+  }
+
+  async createKey(e) {
+    e.preventDefault();
+    this.error = '';
+    try {
+      this.newKey = await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: this.keyName }) });
+      this.keyName = '';
+      await this.refreshKeys();
+    } catch (err) { this.error = err.message; }
+  }
+
+  async revoke(id) {
+    await api('/api/keys/' + id, { method: 'DELETE' }).catch(() => {});
+    await this.refreshKeys();
+  }
+
+  useKey(k) {
+    this.selectedKey = '';
+    this.requestUpdate();
+    // plaintext is only available right after creation
+    this.selectedKey = this.newKey && this.newKey.id === k.id ? this.newKey.key : '';
+    this.testOutput = '';
+  }
+
+  async sendTest(e) {
+    e.preventDefault();
+    this.error = '';
+    this.testOutput = '';
+    try {
+      const res = await fetch('/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.selectedKey },
+        body: JSON.stringify({
+          model: this.testModel,
+          stream: true,
+          stream_options: { include_usage: true },
+          messages: [{ role: 'user', content: this.testPrompt || 'Sag kurz Hallo.' }],
+        }),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      // read SSE stream
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split('\n\n');
+        buf = parts.pop();
+        for (const part of parts) {
+          const line = part.trim();
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') continue;
+          try {
+            const json = JSON.parse(data);
+            const delta = json.choices?.[0]?.delta?.content;
+            if (delta) this.testOutput = (this.testOutput || '') + delta;
+          } catch {}
+        }
+      }
+    } catch (err) { this.error = err.message; }
+  }
+
+  async logout() {
+    await api('/api/logout', { method: 'POST' }).catch(() => {});
+    window.location.href = '/';
+  }
+
+  render() {
+    const admin = this.user && hasAuthority(this.user.authorities, 'admin', '*');
+    return html`
+      <ll-nav email=${this.user?.email || ''} ?isAdmin=${!!admin} current="/developer"
+        @ll-logout=${() => this.logout()}></ll-nav>
+      <div class="grid">
+        <ll-card heading="API-Keys">
+          <form @submit=${this.createKey}>
+            <ll-input label="Name" value=${this.keyName || ''}
+              @ll-input=${(e) => (this.keyName = e.detail)}></ll-input>
+            <ll-button type="primary">Key erstellen</ll-button>
+          </form>
+          ${this.error ? html`<div class="error">${this.error}</div>` : ''}
+          ${this.newKey ? html`<div class="secret">${this.newKey.key}<br />
+            <span class="muted">Nur jetzt sichtbar – bitte kopieren.</span></div>` : ''}
+          <ll-table style="margin-top:1rem"
+            .columns=${[
+              { key: 'name', label: 'Name' },
+              { key: 'prefix', label: 'Präfix' },
+              { key: 'status', label: 'Status' },
+              { key: 'action', label: '' },
+            ]}
+            .rows=${(this.keys || []).map((k) => ({
+              name: k.name,
+              prefix: 'sk-llmp2-' + k.prefix + '-…',
+              status: k.revoked ? 'widerrufen' : 'aktiv',
+              action: k.revoked ? '' : html`<ll-button type="danger" @ll-click=${() => this.revoke(k.id)}>Widerrufen</ll-button>`,
+            }))}>
+          </ll-table>
+        </ll-card>
+
+        <ll-card heading="Chat-Test">
+          <p class="muted">Zum Testen den Klartext eines soeben erstellten Keys verwenden.</p>
+          <form @submit=${this.sendTest}>
+            <div class="row">
+              <ll-input label="API-Key" .value=${this.selectedKey || ''}
+                @ll-input=${(e) => (this.selectedKey = e.detail)}></ll-input>
+            </div>
+            <div class="row">
+              <label class="muted">Modell</label>
+              <select @change=${(e) => (this.testModel = e.target.value)}>
+                ${(this.models || []).map((m) => html`<option value=${m} ?selected=${m === this.testModel}>${m}</option>`)}
+              </select>
+              <ll-button @ll-click=${() => this.refreshModels()}>Modelle laden</ll-button>
+            </div>
+            <ll-input label="Prompt" value=${this.testPrompt || ''}
+              @ll-input=${(e) => (this.testPrompt = e.detail)}></ll-input>
+            <ll-button type="primary">Senden</ll-button>
+          </form>
+          <div class="out">${this.testOutput || '…'}</div>
+        </ll-card>
+      </div>
+    `;
+  }
+}
+customElements.define('ll-developer-app', DeveloperApp);
