@@ -1,0 +1,8 @@
+/data/
+/llmp2
+/llmp2-*
+*.db
+*.db-shm
+*.db-wal
+*.log
+coverage.out
