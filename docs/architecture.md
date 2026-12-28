@@ -69,8 +69,9 @@ wird; Aggregate werden aus der Ereignisfolge (ggf. mit Snapshots) rekonstruiert.
   - `authentication`: Aggregate `user` (Events `UserCreated`, `AuthoritiesChanged`,
     `UserDeleted`), Aggregate `api_key` (`ApiKeyCreated`, `ApiKeyRevoked`), Aggregate
     `session` (`SessionStarted`, `SessionEnded`).
-  - `chat-proxy`: Aggregate `upstream` (`UpstreamAdded`, `UpstreamDisabled`), Aggregate
-    `virtual_group` (`GroupCreated`, `MembersChanged`, `StrategyChanged`).
+  - `chat-proxy`: Aggregate `provider` (`ProviderAdded`, `ProviderChanged`,
+    `ProviderRemoved`), Aggregate `model` (`ModelOnboarded`, `ModelChanged`,
+    `ModelRemoved`).
   - `usage-stats`: consume-only; Usage-Events werden als Fakten übernommen und zu
     Rollups verdichtet (Rohdaten mit Retention).
 - **Projektionen:** Für Lese-Pfade (Key-Lookup, Rollups, Listen) werden Projektionen
@@ -132,10 +133,12 @@ Zuständig für: User, Rollen, Authorities, API-Keys, Sessions.
 
 OpenAI-kompatible API nach außen (`/v1/chat/completions`, `/v1/models`, `/v1/embeddings`).
 
-- **Virtual Providers:** logische Gruppierung mehrerer Upstreams mit Strategie:
-  - Load Balancing (round-robin, weighted, least-connections)
-  - Priorisierung (Preferred-First, Fallback-Kette)
-  - Throttling (pro Key, pro Upstream: RPM/TPM-Limits)
+- **Provider:** OpenAI-kompatible Upstreams mit eindeutigem Namen, Kürzel (Slug),
+  Base-URL und Auth-Key (Geheimnis, nie in Events).
+- **Modelle:** werden pro Provider geonboardet: Upstream-Modellname + öffentlicher
+  Name (default `kürzel/upstream-name`, überschreibbar); Freigabe pro Nutzergruppe
+  (`group:<name>`-Authorities am User, `*` = alle).
+  - Throttling (pro Key: RPM/TPM; pro Provider: RPM-Limits)
 - **Streaming (SSE):** Pflicht – Streaming-Antworten werden durchgereicht;
   Retries nur vor dem ersten Token (bzw. bei non-streamed Requests);
   Timeouts und Client-Cancellation via `context.Context` sauber propagiert.

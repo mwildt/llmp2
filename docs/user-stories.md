@@ -67,17 +67,21 @@ damit lange Antworten sofort sichtbar werden.
 - Akzeptanz: Chunks werden durchgereicht; Client-Abbruch bricht auch den
   Upstream-Request ab.
 
-### PROXY-3: Upstreams verwalten (Admin)
-Als Admin möchte ich Upstreams (Base-URL, API-Key, Modelle, Limits) anlegen,
-damit ich neue Provider ohne Neustart anbinden kann.
-- Akzeptanz: Hot-Reload der Konfiguration.
+### PROXY-3: Provider verwalten (Admin)
+Als Admin möchte ich Provider anlegen (Name, Kürzel, Base-URL, Auth-Key),
+damit ich OpenAI-kompatible Anbieter anbinden kann.
+- Akzeptanz: Der Name ist eindeutig (409 bei Duplikat); das Kürzel ist ein Slug
+  (Pflicht, Basis für Standard-Modellnamen); der Auth-Key wird nie zurückgegeben
+  (nur `api_key_set`) und liegt nie in Event-Payloads; Hot-Reload ohne Neustart.
 
-### PROXY-4: Virtuelle Gruppen
-Als Admin möchte ich virtuelle Provider als Gruppe von Upstreams definieren
-(Strategie: round-robin/weighted/priority),
-damit Modelle resilient und effizient bedient werden.
-- Akzeptanz: Einem Modell ist eine virtuelle Gruppe zugeordnet; die Gruppe entscheidet
-  über den konkreten Upstream.
+### PROXY-4: Modelle onboarden und für Gruppen freigeben (Admin)
+Als Admin möchte ich pro Provider Modelle onboarden und für Nutzergruppen freigeben,
+damit nur berechtigte Nutzer die Modelle nutzen können.
+- Akzeptanz: Ein Modell hat einen Upstream-Namen (an den Provider gesendet) und einen
+  öffentlichen Namen (default: `kürzel/upstream-name`, überschreibbar, eindeutig);
+  die Freigabe erfolgt über Gruppen (`group:<name>`-Authorities am User, `*` = alle);
+  Nutzer ohne passende Gruppe sehen und nutzen das Modell nicht (403 bzw. nicht in
+  `/v1/models`).
 
 ### PROXY-5: Load Balancing & Failover
 Als Admin möchte ich, dass bei Upstream-Fehlern automatisch der nächste Kandidat
