@@ -56,6 +56,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/upstreams/{id}", s.requireAdmin(s.handleUpdateUpstream))
 	s.mux.HandleFunc("DELETE /api/admin/upstreams/{id}", s.requireAdmin(s.handleDeleteUpstream))
 
+	s.mux.HandleFunc("GET /api/admin/groups", s.requireAdmin(s.handleListGroups))
+	s.mux.HandleFunc("POST /api/admin/groups", s.requireAdmin(s.handleCreateGroup))
+	s.mux.HandleFunc("PUT /api/admin/groups/{id}", s.requireAdmin(s.handleUpdateGroup))
+	s.mux.HandleFunc("DELETE /api/admin/groups/{id}", s.requireAdmin(s.handleDeleteGroup))
+
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("/", s.handleSPA)
@@ -314,6 +319,48 @@ func (s *Server) handleUpdateUpstream(w http.ResponseWriter, r *http.Request, _ 
 
 func (s *Server) handleDeleteUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
 	if err := s.proxy.Config().Delete(r.PathValue("id")); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- group management (admin) ---
+
+func (s *Server) handleListGroups(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.proxy.Config().ListGroups())
+}
+
+func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	var g proxy.Group
+	if err := json.NewDecoder(r.Body).Decode(&g); err != nil || g.Name == "" || len(g.Members) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and members required"})
+		return
+	}
+	created, err := s.proxy.Config().AddGroup(g)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, created)
+}
+
+func (s *Server) handleUpdateGroup(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	var g proxy.Group
+	if err := json.NewDecoder(r.Body).Decode(&g); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	updated, err := s.proxy.Config().UpdateGroup(r.PathValue("id"), g)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	if err := s.proxy.Config().DeleteGroup(r.PathValue("id")); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
