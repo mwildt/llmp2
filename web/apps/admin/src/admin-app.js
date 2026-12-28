@@ -13,6 +13,8 @@ class AdminApp extends LitElement {
     audit: { type: Array },
     error: { type: String },
     newUser: { type: Object },
+    showProviderForm: { type: Boolean },
+    showModelForm: { type: Boolean },
     newProvider: { type: Object },
     providerCheck: { type: Object }, // {ok, msg, count} nach Schluessel-Pruefung
     remoteModels: { type: Array },
@@ -33,6 +35,7 @@ class AdminApp extends LitElement {
     form.inline { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; }
     form.grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: end; }
     form.grid ll-button { justify-self: end; }
+    .card-actions { display: flex; gap: 0.5rem; justify-content: flex-end; margin-top: 0.75rem; }
     .error { color: var(--ll-danger); font-size: 0.85rem; }
     .ok { color: var(--ll-success); font-size: 0.85rem; margin-top: 0.5rem; }
     .muted { color: var(--ll-text-muted); font-size: 0.85rem; }
@@ -44,6 +47,8 @@ class AdminApp extends LitElement {
     super();
     this.tab = 'users';
     this.newUser = {};
+    this.showProviderForm = false;
+    this.showModelForm = false;
     this.newProvider = {};
     this.providerCheck = null;
     this.remoteModels = null;
@@ -135,6 +140,20 @@ class AdminApp extends LitElement {
     }
   }
 
+  resetProviderForm() {
+    this.showProviderForm = false;
+    this.newProvider = {};
+    this.providerCheck = null;
+  }
+
+  resetModelForm() {
+    this.showModelForm = false;
+    this.newModel = {};
+    this.newModelProvider = '';
+    this.remoteModels = null;
+    this.remoteModelsError = '';
+  }
+
   async createProvider(e) {
     e.preventDefault();
     try {
@@ -145,7 +164,9 @@ class AdminApp extends LitElement {
         api_key: this.newProvider.apiKey || undefined,
         rpm: Number(this.newProvider.rpm || 0),
       }) });
-      this.newProvider = {};
+      this.showProviderForm = false;
+    this.showModelForm = false;
+    this.newProvider = {};
     this.providerCheck = null;
     this.remoteModels = null;
     this.remoteModelsLoading = false;
@@ -180,7 +201,7 @@ class AdminApp extends LitElement {
           ? (this.newModel.groups || '').split(',').map((x) => x.trim()).filter(Boolean)
           : ['*'],
       }) });
-      this.newModel = {};
+      this.resetModelForm();
       await this.load();
     } catch (err) { this.error = err.message; }
   }
@@ -258,8 +279,9 @@ class AdminApp extends LitElement {
 
   renderProviders() {
     return html`
-      <ll-card heading="Provider anlegen">
-        <form class="grid" @submit=${this.createProvider}>
+      <ll-card heading="Provider">
+        ${this.showProviderForm
+          ? html`<form class="grid" @submit=${this.createProvider}>
           <ll-input label="Name (eindeutig)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, name: e.detail })}></ll-input>
           <ll-input label="Kürzel (optional, Slug)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, slug: e.detail })}></ll-input>
           <ll-input label="Base-URL (inkl. /v1)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, baseURL: e.detail })}></ll-input>
@@ -273,8 +295,15 @@ class AdminApp extends LitElement {
             ? html`<div class="ok">API-Key gültig – ${this.providerCheck.count} Modelle gefunden.</div>`
             : html`<div class="error">${this.providerCheck.msg}</div>`
           : ''}
+        </form>
+        <div class="card-actions">
+          <ll-button type="danger" @ll-click=${() => this.resetProviderForm()}>Abbrechen</ll-button>
+        </div>`
+          : html`<div class="card-actions">
+              <ll-button type="primary" @ll-click=${() => (this.showProviderForm = true)}>+ Provider anlegen</ll-button>
+            </div>`}
       </ll-card>
-      <ll-card heading="Provider">
+      <ll-card heading="Provider (Übersicht)">
         <ll-table
           .columns=${[{ key: 'name', label: 'Name' }, { key: 'slug', label: 'Kürzel' }, { key: 'base_url', label: 'Base-URL' },
                       { key: 'key', label: 'Auth-Key' }, { key: 'rpm', label: 'RPM' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
@@ -294,7 +323,8 @@ class AdminApp extends LitElement {
   renderModels() {
     return html`
       <ll-card heading="Modell onboarden">
-        <form class="grid" @submit=${this.onboardModel}>
+        ${this.showModelForm
+          ? html`<form class="grid" @submit=${this.onboardModel}>
           <ll-select label="Provider"
             .options=${(this.providers || []).filter((p) => p.enabled).map((p) => ({ value: p.id, label: p.name }))}
             .value=${this.newModelProvider || ''} placeholder="Provider wählen…"
@@ -309,8 +339,15 @@ class AdminApp extends LitElement {
           <ll-button type="primary" submit>Onboarden</ll-button>
         </form>
         ${this.remoteModelsError ? html`<div class="error" style="margin-top:0.5rem">${this.remoteModelsError}</div>` : ''}
+        </form>
+        <div class="card-actions">
+          <ll-button type="danger" @ll-click=${() => this.resetModelForm()}>Abbrechen</ll-button>
+        </div>`
+          : html`<div class="card-actions">
+              <ll-button type="primary" @ll-click=${() => (this.showModelForm = true)}>+ Modell onboarden</ll-button>
+            </div>`}
       </ll-card>
-      <ll-card heading="Modelle">
+      <ll-card heading="Modelle (Übersicht)">
         <ll-table
           .columns=${[{ key: 'public_name', label: 'Öffentlicher Name' }, { key: 'upstream_model', label: 'Upstream-Modell' },
                       { key: 'provider', label: 'Provider' }, { key: 'groups', label: 'Gruppen' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
