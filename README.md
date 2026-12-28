@@ -6,15 +6,16 @@ Architektur und User Stories: [docs/architecture.md](docs/architecture.md), [doc
 ## Quickstart
 
 ```bash
-export LLMP2_UPSTREAM_BASE_URL="https://api.openai.com/v1"
-export LLMP2_UPSTREAM_API_KEY="sk-..."
-export LLMP2_UPSTREAM_MODELS="gpt-4o-mini,gpt-4o"
 go run ./cmd/llmp2
 ```
 
+Beim ersten Start wird **kein Provider angelegt** – Provider und Modelle werden
+über die Admin-App (`/admin`) bzw. die Admin-API verwaltet. Optional kann ein
+Env-Seed gesetzt werden (`LLMP2_UPSTREAM_BASE_URL`/`_API_KEY`/`_MODELS`).
+
 - SPAs: `http://localhost:8080/` (Login), `/developer`, `/admin`, `/usage` – reine Browser-ES-Module, kein npm/Build nötig (Lit ist unter `web/vendor/` im Repo vendored, Auflösung via Import-Map)
 - Bootstrap-Admin: `admin@localhost` / `admin` (überschreibbar via `LLMP2_ADMIN_EMAIL`/`LLMP2_ADMIN_PASSWORD`)
-- Provider/Modelle werden per Admin-API verwaltet; der Env-Upstream wird nur beim ersten Start als Seed (Provider `env-default`, Modelle public) angelegt
+- Kein Default-Provider: Provider (Name, Kürzel, Base-URL, Auth-Key) und Modelle werden per Admin-API/-App angelegt; der Env-Seed ist optional
 
 ## API
 
@@ -51,9 +52,9 @@ curl http://localhost:8080/v1/chat/completions \
 | `LLMP2_SESSION_SECRET` | dev | Session-Secret (prod setzen!) |
 | `LLMP2_DATA_DIR` | `./data` | Datenverzeichnis |
 | `LLMP2_ADMIN_EMAIL` / `LLMP2_ADMIN_PASSWORD` | `admin@localhost`/`admin` | Bootstrap-Admin |
-| `LLMP2_UPSTREAM_BASE_URL` | OpenAI | Upstream-Base-URL |
-| `LLMP2_UPSTREAM_API_KEY` | – | Upstream-API-Key |
-| `LLMP2_UPSTREAM_MODELS` | `gpt-4o-mini` | kommagetrennte Modellliste |
+| `LLMP2_UPSTREAM_BASE_URL` | – | Optionaler Env-Seed: Provider-Base-URL (leer = kein Seed) |
+| `LLMP2_UPSTREAM_API_KEY` | – | Optionaler Env-Seed: Auth-Key |
+| `LLMP2_UPSTREAM_MODELS` | – | Optionaler Env-Seed: kommagetrennte Upstream-Modellliste |
 | `LLMP2_WEB_DIR` | `./web` | Web-Root mit `apps/`, `vendor/`, `packages/` (kein Build-Schritt) |
 
 ## Entwicklung

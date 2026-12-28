@@ -32,8 +32,10 @@ func main() {
 		log.Fatalf("proxy config store: %v", err)
 	}
 	defer proxyCfg.Close()
-	if _, err := proxyCfg.Seed("env-default", cfg.UpstreamBaseURL, cfg.UpstreamAPIKey, cfg.UpstreamModels); err != nil {
-		log.Fatalf("seed upstream: %v", err)
+	if cfg.UpstreamBaseURL != "" {
+		if _, err := proxyCfg.Seed("env-default", cfg.UpstreamBaseURL, cfg.UpstreamAPIKey, cfg.UpstreamModels); err != nil {
+			log.Fatalf("seed provider: %v", err)
+		}
 	}
 	proxySvc := proxy.NewService(authSvc, bus, proxyCfg)
 	statsSvc := stats.NewService(bus)

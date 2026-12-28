@@ -16,7 +16,8 @@ type Config struct {
 	AdminEmail    string
 	AdminPassword string
 
-	// Single upstream for the MVP; virtual groups come later.
+	// Optional env seed for one provider; empty = no seed (providers are
+	// created via the admin API instead).
 	UpstreamBaseURL string
 	UpstreamAPIKey  string
 	UpstreamModels  []string
@@ -32,9 +33,9 @@ func FromEnv() Config {
 		DataDir:         envOr("LLMP2_DATA_DIR", "./data"),
 		AdminEmail:      envOr("LLMP2_ADMIN_EMAIL", "admin@localhost"),
 		AdminPassword:   envOr("LLMP2_ADMIN_PASSWORD", "admin"),
-		UpstreamBaseURL: envOr("LLMP2_UPSTREAM_BASE_URL", "https://api.openai.com/v1"),
+		UpstreamBaseURL: envOr("LLMP2_UPSTREAM_BASE_URL", ""),
 		UpstreamAPIKey:  envOr("LLMP2_UPSTREAM_API_KEY", ""),
-		UpstreamModels:  envList("LLMP2_UPSTREAM_MODELS", []string{"gpt-4o-mini"}),
+		UpstreamModels:  envList("LLMP2_UPSTREAM_MODELS", nil),
 		WebDir:          envOr("LLMP2_WEB_DIR", "./web"),
 	}
 }
