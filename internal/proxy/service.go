@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"net/http"
 	"strings"
 	"time"
@@ -286,3 +287,57 @@ func (s *Service) KeyFromRequest(r *http.Request) (auth.KeyContext, error) {
 	return s.auth.CheckKey(auth.SanitizeBearer(r.Header.Get("Authorization")))
 }
 
+
+// RemoteModel is an entry of a provider's /models listing.
+type RemoteModel struct {
+	ID string `json:"id"`
+}
+
+// ValidateProviderKey checks provider credentials by listing the provider's
+// models. It works on raw input (not yet stored) so admins can validate
+// before creating the provider.
+func (s *Service) ValidateProviderKey(ctx context.Context, baseURL, apiKey string) ([]RemoteModel, error) {
+	return s.listRemoteModels(ctx, strings.TrimSuffix(baseURL, "/"), apiKey)
+}
+
+// ProviderRemoteModels lists the models of a stored provider using its secret.
+func (s *Service) ProviderRemoteModels(ctx context.Context, providerID string) ([]RemoteModel, error) {
+	p, ok := s.config.GetProvider(providerID)
+	if !ok {
+		return nil, ErrUnknownProvider
+	}
+	return s.listRemoteModels(ctx, strings.TrimSuffix(p.BaseURL, "/"), s.config.Secret(providerID))
+}
+
+func (s *Service) listRemoteModels(ctx context.Context, baseURL, apiKey string) ([]RemoteModel, error) {
+	if baseURL == "" {
+		return nil, fmt.Errorf("proxy: base_url required")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("proxy: invalid api key (401)")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("proxy: provider responded with %d", resp.StatusCode)
+	}
+	var body struct {
+		Data []RemoteModel `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	out := body.Data
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}

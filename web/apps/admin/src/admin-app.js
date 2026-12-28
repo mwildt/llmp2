@@ -14,6 +14,9 @@ class AdminApp extends LitElement {
     error: { type: String },
     newUser: { type: Object },
     newProvider: { type: Object },
+    providerCheck: { type: Object }, // {ok, msg, count} nach Schluessel-Pruefung
+    remoteModels: { type: Array },
+    remoteModelsError: { type: String },
     newModel: { type: Object },
     newModelProvider: { type: String },
     newPrice: { type: Object },
@@ -28,6 +31,7 @@ class AdminApp extends LitElement {
     .content { padding: 0 1.5rem 2rem; max-width: 1200px; margin: 0 auto; display: grid; gap: 1.25rem; }
     form.inline { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; }
     .error { color: var(--ll-danger); font-size: 0.85rem; }
+    .ok { color: var(--ll-success); font-size: 0.85rem; margin-top: 0.5rem; }
     .muted { color: var(--ll-text-muted); font-size: 0.85rem; }
     pre { background: var(--ll-bg); padding: 0.75rem; border-radius: var(--ll-radius);
       border: 1px solid var(--ll-border); font-size: 0.8rem; overflow: auto; }
@@ -38,6 +42,8 @@ class AdminApp extends LitElement {
     this.tab = 'users';
     this.newUser = {};
     this.newProvider = {};
+    this.providerCheck = null;
+    this.remoteModels = null;
     this.newModel = {};
     this.newPrice = {};
   }
@@ -95,6 +101,34 @@ class AdminApp extends LitElement {
   }
 
   // --- providers ---
+  async validateProvider() {
+    this.providerCheck = null;
+    try {
+      const res = await api('/api/admin/providers/validate', { method: 'POST', body: JSON.stringify({
+        base_url: this.newProvider.baseURL,
+        api_key: this.newProvider.apiKey || '',
+      }) });
+      this.providerCheck = { ok: true, count: (res.models || []).length };
+    } catch (err) {
+      this.providerCheck = { ok: false, msg: err.message };
+    }
+  }
+
+  async loadRemoteModels() {
+    this.remoteModelsError = '';
+    this.remoteModels = null;
+    if (!this.newModelProvider) {
+      this.remoteModelsError = 'Bitte zuerst einen Provider wählen.';
+      return;
+    }
+    try {
+      const res = await api('/api/admin/providers/' + this.newModelProvider + '/remote-models');
+      this.remoteModels = (res.models || []).map((m) => m.id);
+    } catch (err) {
+      this.remoteModelsError = err.message;
+    }
+  }
+
   async createProvider(e) {
     e.preventDefault();
     try {
@@ -106,6 +140,8 @@ class AdminApp extends LitElement {
         rpm: Number(this.newProvider.rpm || 0),
       }) });
       this.newProvider = {};
+    this.providerCheck = null;
+    this.remoteModels = null;
       await this.load();
     } catch (err) { this.error = err.message; }
   }
@@ -222,8 +258,14 @@ class AdminApp extends LitElement {
           <ll-input label="Base-URL (inkl. /v1)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, baseURL: e.detail })}></ll-input>
           <ll-input label="Auth-Key" type="password" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, apiKey: e.detail })}></ll-input>
           <ll-input label="RPM (0 = ∞)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, rpm: e.detail })}></ll-input>
+          <ll-button @ll-click=${() => this.validateProvider()}>API-Key prüfen</ll-button>
           <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
+        ${this.providerCheck
+          ? this.providerCheck.ok
+            ? html`<div class="ok">API-Key gültig – ${this.providerCheck.count} Modelle gefunden.</div>`
+            : html`<div class="error">${this.providerCheck.msg}</div>`
+          : ''}
       </ll-card>
       <ll-card heading="Provider">
         <ll-table
@@ -251,7 +293,20 @@ class AdminApp extends LitElement {
             ${(this.providers || []).filter((p) => p.enabled).map((p) =>
               html`<option value=${p.id} ?selected=${p.id === this.newModelProvider}>${p.name}</option>`)}
           </select>
-          <ll-input label="Upstream-Modell" @ll-input=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.detail })}></ll-input>
+          <ll-button @ll-click=${() => this.loadRemoteModels()}>Modelle des Providers laden</ll-button>
+        </form>
+        ${this.remoteModelsError ? html`<div class="error" style="margin-top:0.5rem">${this.remoteModelsError}</div>` : ''}
+        ${this.remoteModels
+          ? html`<div style="margin-top:0.75rem">
+              <label class="muted">Upstream-Modell aus der Provider-Liste:</label>
+              <select @change=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.target.value })}>
+                <option value="">– wählen –</option>
+                ${this.remoteModels.map((id) => html`<option value=${id} ?selected=${id === this.newModel?.upstreamModel}>${id}</option>`)}
+              </select>
+            </div>`
+          : ''}
+        <form class="inline" style="margin-top:0.75rem" @submit=${this.onboardModel}>
+          <ll-input label="Upstream-Modell" .value=${this.newModel?.upstreamModel || ''} @ll-input=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.detail })}></ll-input>
           <ll-input label="Öffentlicher Name (leer = kürzel/upstream)" @ll-input=${(e) => (this.newModel = { ...this.newModel, publicName: e.detail })}></ll-input>
           <ll-input label="Gruppen (Komma, leer = alle)" @ll-input=${(e) => (this.newModel = { ...this.newModel, groups: e.detail })}></ll-input>
           <ll-button type="primary" submit>Onboarden</ll-button>

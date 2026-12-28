@@ -95,6 +95,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/providers/{id}", s.requireAdmin(s.handleUpdateProvider))
 	s.mux.HandleFunc("DELETE /api/admin/providers/{id}", s.requireAdmin(s.handleDeleteProvider))
 
+	s.mux.HandleFunc("POST /api/admin/providers/validate", s.requireAdmin(s.handleValidateProvider))
+	s.mux.HandleFunc("GET /api/admin/providers/{id}/remote-models", s.requireAdmin(s.handleRemoteModels))
 	s.mux.HandleFunc("GET /api/admin/models", s.requireAdmin(s.handleListModels))
 	s.mux.HandleFunc("GET /api/admin/providers/{id}/models", s.requireAdmin(s.handleListProviderModels))
 	s.mux.HandleFunc("POST /api/admin/providers/{id}/models", s.requireAdmin(s.handleOnboardModel))
@@ -415,6 +417,41 @@ func (s *Server) handleDeleteProvider(w http.ResponseWriter, r *http.Request, ac
 	}
 	s.audit(actor.Email, "provider.removed", r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleValidateProvider checks provider credentials (base_url + api_key)
+// before the provider is created and returns the remote model list.
+func (s *Server) handleValidateProvider(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var req struct {
+		BaseURL string `json:"base_url"`
+		APIKey  string `json:"api_key"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.BaseURL == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "base_url required"})
+		return
+	}
+	models, err := s.proxy.ValidateProviderKey(r.Context(), req.BaseURL, req.APIKey)
+	if err != nil {
+		s.audit(actor.Email, "provider.validate_failed", req.BaseURL)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "provider.validate_ok", req.BaseURL)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": models})
+}
+
+// handleRemoteModels returns the provider's model list for onboarding.
+func (s *Server) handleRemoteModels(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	models, err := s.proxy.ProviderRemoteModels(r.Context(), r.PathValue("id"))
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, proxy.ErrUnknownProvider) {
+			status = http.StatusNotFound
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"models": models})
 }
 
 func (s *Server) handleListModels(w http.ResponseWriter, _ *http.Request, _ auth.User) {

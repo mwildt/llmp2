@@ -301,3 +301,66 @@ func TestProviderModelOnboardingAndGroupRelease(t *testing.T) {
 		t.Fatalf("models for plain user = %+v", list2.Data)
 	}
 }
+
+func TestProviderKeyValidationAndRemoteModels(t *testing.T) {
+	// mock provider: /models requires the right key
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/models" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer good-key" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":"bad key"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"zeta"},{"id":"alpha"}]}`))
+	}))
+	t.Cleanup(up.Close)
+
+	bus := events.NewMemoryBus()
+	authSvc := auth.NewService(auth.NewMemoryStore())
+	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
+	cfg := proxy.NewMemoryConfig()
+	proxySvc := proxy.NewService(authSvc, bus, cfg)
+	statsSvc := stats.NewService(bus)
+	t.Cleanup(statsSvc.Close)
+	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
+	f.login("admin@x", "pw")
+
+	// falscher key -> 502 mit meldung
+	if code := f.do(http.MethodPost, "/api/admin/providers/validate", `{"base_url":"`+up.URL+`","api_key":"wrong"}`, nil); code != http.StatusBadGateway {
+		t.Fatalf("validate wrong key = %d, want 502", code)
+	}
+	// richtiger key -> 200 + sortierte modelliste
+	var res struct {
+		OK     bool                 `json:"ok"`
+		Models []proxy.RemoteModel  `json:"models"`
+	}
+	if code := f.do(http.MethodPost, "/api/admin/providers/validate", `{"base_url":"`+up.URL+`","api_key":"good-key"}`, &res); code != http.StatusOK {
+		t.Fatalf("validate good key = %d", code)
+	}
+	if !res.OK || len(res.Models) != 2 || res.Models[0].ID != "alpha" || res.Models[1].ID != "zeta" {
+		t.Fatalf("validate result = %+v", res)
+	}
+
+	// provider anlegen und remote-models abrufen
+	var provider struct{ ID string }
+	if code := f.do(http.MethodPost, "/api/admin/providers", `{"name":"Mock","base_url":"`+up.URL+`","api_key":"good-key"}`, &provider); code != http.StatusCreated {
+		t.Fatalf("create provider = %d", code)
+	}
+	var remote struct {
+		Models []proxy.RemoteModel `json:"models"`
+	}
+	if code := f.do(http.MethodGet, "/api/admin/providers/"+provider.ID+"/remote-models", "", &remote); code != http.StatusOK {
+		t.Fatalf("remote models = %d", code)
+	}
+	if len(remote.Models) != 2 || remote.Models[0].ID != "alpha" {
+		t.Fatalf("remote models = %+v", remote)
+	}
+	// unbekannter provider -> 404
+	if code := f.do(http.MethodGet, "/api/admin/providers/prv_999/remote-models", "", nil); code != http.StatusNotFound {
+		t.Fatalf("unknown provider remote = %d, want 404", code)
+	}
+}
