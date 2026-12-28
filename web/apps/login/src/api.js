@@ -5,7 +5,9 @@ export async function api(path, opts = {}) {
     credentials: 'same-origin',
     ...opts,
   });
-  if (res.status === 401 && !path.includes('/api/login')) {
+  // 401 redirect: never on the login page itself ('/'), otherwise a
+  // reload loop happens (login app calls /api/me on load and expects 401).
+  if (res.status === 401 && !path.includes('/api/login') && window.location.pathname !== '/') {
     window.location.href = '/';
     throw new Error('unauthorized');
   }
