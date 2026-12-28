@@ -7,14 +7,15 @@ class AdminApp extends LitElement {
     user: { type: Object },
     tab: { type: String },
     users: { type: Array },
-    upstreams: { type: Array },
-    groups: { type: Array },
+    providers: { type: Array },
+    models: { type: Array },
     prices: { type: Array },
     audit: { type: Array },
     error: { type: String },
     newUser: { type: Object },
-    newUpstream: { type: Object },
-    newGroup: { type: Object },
+    newProvider: { type: Object },
+    newModel: { type: Object },
+    newModelProvider: { type: String },
     newPrice: { type: Object },
   };
 
@@ -36,8 +37,8 @@ class AdminApp extends LitElement {
     super();
     this.tab = 'users';
     this.newUser = {};
-    this.newUpstream = {};
-    this.newGroup = { strategy: 'priority' };
+    this.newProvider = {};
+    this.newModel = {};
     this.newPrice = {};
   }
 
@@ -52,8 +53,8 @@ class AdminApp extends LitElement {
   async load() {
     const jobs = {
       users: () => api('/api/admin/users').then((v) => (this.users = v)),
-      upstreams: () => api('/api/admin/upstreams').then((v) => (this.upstreams = v)),
-      groups: () => api('/api/admin/groups').then((v) => (this.groups = v)),
+      providers: () => api('/api/admin/providers').then((v) => (this.providers = v)),
+      models: () => api('/api/admin/models').then((v) => (this.models = v)),
       prices: () => api('/api/admin/prices').then((v) => (this.prices = v)),
       audit: () => api('/api/admin/audit?limit=50').then((v) => (this.audit = v)),
     };
@@ -93,50 +94,68 @@ class AdminApp extends LitElement {
     await this.load();
   }
 
-  // --- upstreams ---
-  async createUpstream(e) {
+  // --- providers ---
+  async createProvider(e) {
     e.preventDefault();
     try {
-      await api('/api/admin/upstreams', { method: 'POST', body: JSON.stringify({
-        name: this.newUpstream.name, base_url: this.newUpstream.baseURL,
-        api_key: this.newUpstream.apiKey || undefined,
-        models: (this.newUpstream.models || '').split(',').map((s) => s.trim()).filter(Boolean),
-        rpm: Number(this.newUpstream.rpm || 0),
+      await api('/api/admin/providers', { method: 'POST', body: JSON.stringify({
+        name: this.newProvider.name,
+        slug: this.newProvider.slug || undefined,
+        base_url: this.newProvider.baseURL,
+        api_key: this.newProvider.apiKey || undefined,
+        rpm: Number(this.newProvider.rpm || 0),
       }) });
-      this.newUpstream = {};
+      this.newProvider = {};
       await this.load();
     } catch (err) { this.error = err.message; }
   }
 
-  async toggleUpstream(u) {
-    await api('/api/admin/upstreams/' + u.id, { method: 'PUT', body: JSON.stringify({
-      name: u.name, base_url: u.base_url, models: u.models, enabled: !u.enabled, rpm: u.rpm }) }).catch(() => {});
+  async toggleProvider(p) {
+    await api('/api/admin/providers/' + p.id, { method: 'PUT', body: JSON.stringify({
+      name: p.name, base_url: p.base_url, enabled: !p.enabled, rpm: p.rpm }) }).catch(() => {});
     await this.load();
   }
 
-  async deleteUpstream(u) {
-    if (!confirm(`Upstream ${u.name} löschen?`)) return;
-    await api('/api/admin/upstreams/' + u.id, { method: 'DELETE' }).catch(() => {});
+  async deleteProvider(p) {
+    if (!confirm(`Provider ${p.name} inkl. seiner Modelle löschen?`)) return;
+    await api('/api/admin/providers/' + p.id, { method: 'DELETE' }).catch(() => {});
     await this.load();
   }
 
-  // --- groups ---
-  async createGroup(e) {
+  // --- models ---
+  async onboardModel(e) {
     e.preventDefault();
+    if (!this.newModelProvider) {
+      this.error = 'Bitte einen Provider wählen.';
+      return;
+    }
     try {
-      await api('/api/admin/groups', { method: 'POST', body: JSON.stringify({
-        name: this.newGroup.name, strategy: this.newGroup.strategy || 'priority',
-        members: (this.newGroup.members || '').split(',').map((s) => s.trim()).filter(Boolean),
-        models: (this.newGroup.models || '').split(',').map((s) => s.trim()).filter(Boolean),
+      await api('/api/admin/providers/' + this.newModelProvider + '/models', { method: 'POST', body: JSON.stringify({
+        upstream_model: this.newModel.upstreamModel,
+        public_name: this.newModel.publicName || undefined,
+        allowed_groups: (this.newModel.groups || '').split(',').map((x) => x.trim()).filter(Boolean).length
+          ? (this.newModel.groups || '').split(',').map((x) => x.trim()).filter(Boolean)
+          : ['*'],
       }) });
-      this.newGroup = { strategy: 'priority' };
+      this.newModel = {};
       await this.load();
     } catch (err) { this.error = err.message; }
   }
 
-  async deleteGroup(g) {
-    if (!confirm(`Gruppe ${g.name} löschen?`)) return;
-    await api('/api/admin/groups/' + g.id, { method: 'DELETE' }).catch(() => {});
+  async editModel(m) {
+    const groups = prompt('Gruppen (Komma, * = alle):', (m.allowed_groups || []).join(', '));
+    if (groups === null) return;
+    await api('/api/admin/models/' + m.id, { method: 'PUT', body: JSON.stringify({
+      upstream_model: m.upstream_model,
+      public_name: m.public_name,
+      allowed_groups: groups.split(',').map((x) => x.trim()).filter(Boolean),
+    }) }).catch(() => {});
+    await this.load();
+  }
+
+  async deleteModel(m) {
+    if (!confirm(`Modell ${m.public_name} löschen?`)) return;
+    await api('/api/admin/models/' + m.id, { method: 'DELETE' }).catch(() => {});
     await this.load();
   }
 
@@ -158,12 +177,12 @@ class AdminApp extends LitElement {
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${true} current="/admin"
         @ll-logout=${() => this.logout()}></ll-nav>
-      <div class="tabs">${tab('users', 'Users')}${tab('upstreams', 'Upstreams')}${tab('groups', 'Gruppen')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
+      <div class="tabs">${tab('users', 'Users')}${tab('providers', 'Provider')}${tab('models', 'Modelle')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
       <div class="content">
         ${this.error ? html`<div class="error">${this.error}</div>` : ''}
         ${this.tab === 'users' ? this.renderUsers() : ''}
-        ${this.tab === 'upstreams' ? this.renderUpstreams() : ''}
-        ${this.tab === 'groups' ? this.renderGroups() : ''}
+        ${this.tab === 'providers' ? this.renderProviders() : ''}
+        ${this.tab === 'models' ? this.renderModels() : ''}
         ${this.tab === 'prices' ? this.renderPrices() : ''}
         ${this.tab === 'audit' ? this.renderAudit() : ''}
       </div>
@@ -194,57 +213,65 @@ class AdminApp extends LitElement {
     `;
   }
 
-  renderUpstreams() {
+  renderProviders() {
     return html`
-      <ll-card heading="Upstream anlegen">
-        <form class="inline" @submit=${this.createUpstream}>
-          <ll-input label="Name" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, name: e.detail })}></ll-input>
-          <ll-input label="Base-URL" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, baseURL: e.detail })}></ll-input>
-          <ll-input label="API-Key" type="password" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, apiKey: e.detail })}></ll-input>
-          <ll-input label="Modelle (Komma)" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, models: e.detail })}></ll-input>
-          <ll-input label="RPM (0 = ∞)" @ll-input=${(e) => (this.newUpstream = { ...this.newUpstream, rpm: e.detail })}></ll-input>
+      <ll-card heading="Provider anlegen">
+        <form class="inline" @submit=${this.createProvider}>
+          <ll-input label="Name (eindeutig)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, name: e.detail })}></ll-input>
+          <ll-input label="Kürzel (optional, Slug)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, slug: e.detail })}></ll-input>
+          <ll-input label="Base-URL (inkl. /v1)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, baseURL: e.detail })}></ll-input>
+          <ll-input label="Auth-Key" type="password" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, apiKey: e.detail })}></ll-input>
+          <ll-input label="RPM (0 = ∞)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, rpm: e.detail })}></ll-input>
           <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
       </ll-card>
-      <ll-card heading="Upstreams">
+      <ll-card heading="Provider">
         <ll-table
-          .columns=${[{ key: 'name', label: 'Name' }, { key: 'base_url', label: 'Base-URL' }, { key: 'models', label: 'Modelle' },
-                      { key: 'rpm', label: 'RPM' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
-          .rows=${(this.upstreams || []).map((u) => ({
-            name: u.name, base_url: u.base_url, models: (u.models || []).join(', '),
-            rpm: u.rpm || '∞',
-            status: u.enabled ? 'aktiv' : 'deaktiviert',
-            actions: html`<ll-button @ll-click=${() => this.toggleUpstream(u)}>${u.enabled ? 'Deaktivieren' : 'Aktivieren'}</ll-button>
-              <ll-button type="danger" @ll-click=${() => this.deleteUpstream(u)}>Löschen</ll-button>`,
+          .columns=${[{ key: 'name', label: 'Name' }, { key: 'slug', label: 'Kürzel' }, { key: 'base_url', label: 'Base-URL' },
+                      { key: 'key', label: 'Auth-Key' }, { key: 'rpm', label: 'RPM' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
+          .rows=${(this.providers || []).map((p) => ({
+            name: p.name, slug: p.slug, base_url: p.base_url,
+            key: p.api_key_set ? 'gesetzt' : '–',
+            rpm: p.rpm || '∞',
+            status: p.enabled ? 'aktiv' : 'deaktiviert',
+            actions: html`<ll-button @ll-click=${() => this.toggleProvider(p)}>${p.enabled ? 'Deaktivieren' : 'Aktivieren'}</ll-button>
+              <ll-button type="danger" @ll-click=${() => this.deleteProvider(p)}>Löschen</ll-button>`,
           }))}>
         </ll-table>
       </ll-card>
     `;
   }
 
-  renderGroups() {
+  renderModels() {
     return html`
-      <ll-card heading="Virtuelle Gruppe anlegen">
-        <form class="inline" @submit=${this.createGroup}>
-          <ll-input label="Name" @ll-input=${(e) => (this.newGroup = { ...this.newGroup, name: e.detail })}></ll-input>
-          <ll-input label="Member-IDs (Komma)" @ll-input=${(e) => (this.newGroup = { ...this.newGroup, members: e.detail })}></ll-input>
-          <ll-input label="Modelle (Komma)" @ll-input=${(e) => (this.newGroup = { ...this.newGroup, models: e.detail })}></ll-input>
-          <ll-input label="Strategie (priority / round-robin)" .value=${this.newGroup.strategy}
-            @ll-input=${(e) => (this.newGroup = { ...this.newGroup, strategy: e.detail })}></ll-input>
-          <ll-button type="primary" submit>Anlegen</ll-button>
+      <ll-card heading="Modell onboarden">
+        <form class="inline" @submit=${this.onboardModel}>
+          <select @change=${(e) => (this.newModelProvider = e.target.value)}>
+            <option value="" ?selected=${!this.newModelProvider}>Provider wählen…</option>
+            ${(this.providers || []).filter((p) => p.enabled).map((p) =>
+              html`<option value=${p.id} ?selected=${p.id === this.newModelProvider}>${p.name}</option>`)}
+          </select>
+          <ll-input label="Upstream-Modell" @ll-input=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.detail })}></ll-input>
+          <ll-input label="Öffentlicher Name (leer = kürzel/upstream)" @ll-input=${(e) => (this.newModel = { ...this.newModel, publicName: e.detail })}></ll-input>
+          <ll-input label="Gruppen (Komma, leer = alle)" @ll-input=${(e) => (this.newModel = { ...this.newModel, groups: e.detail })}></ll-input>
+          <ll-button type="primary" submit>Onboarden</ll-button>
         </form>
       </ll-card>
-      <ll-card heading="Virtuelle Gruppen">
+      <ll-card heading="Modelle">
         <ll-table
-          .columns=${[{ key: 'name', label: 'Name' }, { key: 'strategy', label: 'Strategie' }, { key: 'members', label: 'Member' },
-                      { key: 'models', label: 'Modelle' }, { key: 'actions', label: '' }]}
-          .rows=${(this.groups || []).map((g) => ({
-            name: g.name, strategy: g.strategy,
-            members: (g.members || []).join(', '), models: (g.models || []).join(', '),
-            actions: html`<ll-button type="danger" @ll-click=${() => this.deleteGroup(g)}>Löschen</ll-button>`,
+          .columns=${[{ key: 'public_name', label: 'Öffentlicher Name' }, { key: 'upstream_model', label: 'Upstream-Modell' },
+                      { key: 'provider', label: 'Provider' }, { key: 'groups', label: 'Gruppen' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
+          .rows=${(this.models || []).map((m) => ({
+            public_name: m.public_name,
+            upstream_model: m.upstream_model,
+            provider: (this.providers || []).find((p) => p.id === m.provider_id)?.name || m.provider_id,
+            groups: (m.allowed_groups || []).join(', '),
+            status: m.enabled ? 'aktiv' : 'deaktiviert',
+            actions: html`<ll-button @ll-click=${() => this.editModel(m)}>Gruppen</ll-button>
+              <ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>`,
           }))}>
         </ll-table>
-        <p class="muted">Verfügbare Upstream-IDs: ${(this.upstreams || []).map((u) => u.id).join(', ') || '–'}</p>
+        <p class="muted">Nutzer erhalten Gruppen über die Authority <code>group:&lt;name&gt;</code> (im Tab Users pflegbar); <code>*</code> gibt ein Modell für alle frei.</p>
       </ll-card>
     `;
   }
