@@ -5,10 +5,12 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mwildt/llmp2/internal/auth"
+	"github.com/mwildt/llmp2/internal/core/events"
 	"github.com/mwildt/llmp2/internal/proxy"
 	"github.com/mwildt/llmp2/internal/stats"
 )
@@ -20,14 +22,24 @@ type Server struct {
 	auth   *auth.Service
 	proxy  *proxy.Service
 	stats  *stats.Service
+	bus    events.Bus
 	mux    *http.ServeMux
 }
 
 // New builds the server and registers all routes.
-func New(a *auth.Service, p *proxy.Service, st *stats.Service) *Server {
-	s := &Server{auth: a, proxy: p, stats: st, mux: http.NewServeMux()}
+func New(a *auth.Service, p *proxy.Service, st *stats.Service, bus events.Bus) *Server {
+	s := &Server{auth: a, proxy: p, stats: st, bus: bus, mux: http.NewServeMux()}
 	s.routes()
 	return s
+}
+
+// audit publishes a security-relevant action on the bus.
+func (s *Server) audit(actor, action, target string) {
+	if s.bus == nil {
+		return
+	}
+	payload, _ := json.Marshal(stats.AuditEntry{At: time.Now().UTC(), Actor: actor, Action: action, Target: target})
+	s.bus.Publish(events.Event{Name: stats.AuditEventName, Payload: payload})
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
@@ -46,6 +58,7 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/stats", s.requireSession(s.handleStats))
 
+	s.mux.HandleFunc("GET /api/admin/audit", s.requireAdmin(s.handleAudit))
 	s.mux.HandleFunc("GET /api/admin/prices", s.requireAdmin(s.handleListPrices))
 	s.mux.HandleFunc("PUT /api/admin/prices/{model}", s.requireAdmin(s.handleSetPrice))
 
@@ -105,9 +118,11 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, u, err := s.auth.Authenticate(req.Email, req.Password)
 	if err != nil {
+		s.audit(req.Email, "login.failed", "")
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
 	}
+	s.audit(u.Email, "login.success", "")
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    sess.Token,
@@ -121,6 +136,9 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil {
+		if _, u, ok := s.session(r); ok {
+			s.audit(u.Email, "logout", "")
+		}
 		s.auth.Logout(c.Value)
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
@@ -179,6 +197,7 @@ func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, u auth.
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(u.Email, "apikey.created", k.ID)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"id": k.ID, "name": k.Name, "prefix": k.Prefix,
 		"model_whitelist": k.ModelWhitelist, "key": plaintext,
@@ -237,7 +256,7 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, _ *http.Request, _ 
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request, _ auth.User) {
+func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request, admin auth.User) {
 	var req struct {
 		Email       string   `json:"email"`
 		Password    string   `json:"password"`
@@ -252,10 +271,11 @@ func (s *Server) handleAdminCreateUser(w http.ResponseWriter, r *http.Request, _
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(admin.Email, "user.created", u.ID)
 	writeJSON(w, http.StatusCreated, map[string]any{"id": u.ID, "email": u.Email, "authorities": u.Authorities})
 }
 
-func (s *Server) handleAdminSetAuthorities(w http.ResponseWriter, r *http.Request, _ auth.User) {
+func (s *Server) handleAdminSetAuthorities(w http.ResponseWriter, r *http.Request, actor auth.User) {
 	id := r.PathValue("id")
 	u, ok := s.auth.UserByID(id)
 	if !ok {
@@ -274,6 +294,7 @@ func (s *Server) handleAdminSetAuthorities(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(actor.Email, "user.authorities_changed", u.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "email": u.Email, "authorities": u.Authorities})
 }
 
@@ -288,6 +309,16 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	limit := 200
+	if l := r.URL.Query().Get("limit"); l != "" {
+		if n, err := strconv.Atoi(l); err == nil {
+			limit = n
+		}
+	}
+	writeJSON(w, http.StatusOK, s.stats.Audit(limit))
 }
 
 // --- pricing (admin) ---
@@ -313,7 +344,7 @@ func (s *Server) handleListUpstreams(w http.ResponseWriter, _ *http.Request, _ a
 	writeJSON(w, http.StatusOK, s.proxy.Config().List())
 }
 
-func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
+func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request, actor auth.User) {
 	var in proxy.UpstreamInput
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.BaseURL == "" || len(in.Models) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, base_url and models required"})
@@ -324,6 +355,7 @@ func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(actor.Email, "upstream.created", u.ID)
 	writeJSON(w, http.StatusCreated, u)
 }
 
@@ -355,7 +387,7 @@ func (s *Server) handleListGroups(w http.ResponseWriter, _ *http.Request, _ auth
 	writeJSON(w, http.StatusOK, s.proxy.Config().ListGroups())
 }
 
-func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request, _ auth.User) {
+func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request, actor auth.User) {
 	var g proxy.Group
 	if err := json.NewDecoder(r.Body).Decode(&g); err != nil || g.Name == "" || len(g.Members) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name and members required"})
@@ -366,6 +398,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request, _ aut
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.audit(actor.Email, "group.created", created.ID)
 	writeJSON(w, http.StatusCreated, created)
 }
 

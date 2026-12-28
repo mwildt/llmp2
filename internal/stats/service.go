@@ -25,6 +25,14 @@ type Record struct {
 	Timestamp    time.Time `json:"timestamp"`
 }
 
+// AuditEntry is a security-relevant event (login, key operations, admin changes).
+type AuditEntry struct {
+	At       time.Time `json:"at"`
+	Actor    string    `json:"actor"`
+	Action   string    `json:"action"`
+	Target   string    `json:"target"`
+}
+
 // Price is the per-model token price in credits per 1M tokens.
 type Price struct {
 	Model             string  `json:"model"`
@@ -57,7 +65,13 @@ type Service struct {
 
 	priceMu sync.RWMutex
 	prices  map[string]Price
+
+	auditMu sync.RWMutex
+	audit   []AuditEntry
 }
+
+// AuditEventName is the bus event that carries audit entries.
+const AuditEventName = "audit.logged"
 
 type aggKey struct {
 	hour  string
@@ -74,6 +88,18 @@ func NewService(bus events.Bus) *Service {
 		prices:     map[string]Price{},
 	}
 	go s.writer()
+	bus.Subscribe(AuditEventName, func(ev events.Event) {
+		var a AuditEntry
+		if err := json.Unmarshal(ev.Payload, &a); err != nil {
+			return
+		}
+		s.auditMu.Lock()
+		s.audit = append(s.audit, a)
+		if len(s.audit) > 1000 {
+			s.audit = s.audit[len(s.audit)-1000:]
+		}
+		s.auditMu.Unlock()
+	})
 	bus.Subscribe(proxy.UsageEventName, func(ev events.Event) {
 		var r Record
 		if err := json.Unmarshal(ev.Payload, &r); err != nil {
@@ -135,6 +161,20 @@ func (s *Service) store(batch []Record) {
 		}
 		s.aggregates[k] = a
 	}
+}
+
+// Audit returns the most recent audit entries (newest first).
+func (s *Service) Audit(limit int) []AuditEntry {
+	s.auditMu.RLock()
+	defer s.auditMu.RUnlock()
+	if limit <= 0 || limit > len(s.audit) {
+		limit = len(s.audit)
+	}
+	out := make([]AuditEntry, 0, limit)
+	for i := len(s.audit) - 1; i >= len(s.audit)-limit; i-- {
+		out = append(out, s.audit[i])
+	}
+	return out
 }
 
 // SetPrice stores the token price of a model.

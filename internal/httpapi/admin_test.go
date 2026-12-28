@@ -26,9 +26,9 @@ type userSummary struct {
 	Email string `json:"email"`
 }
 
-func newFixture(t *testing.T, authSvc *auth.Service, proxySvc *proxy.Service, statsSvc *stats.Service) *fixture {
+func newFixture(t *testing.T, authSvc *auth.Service, proxySvc *proxy.Service, statsSvc *stats.Service, bus events.Bus) *fixture {
 	t.Helper()
-	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc))
+	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc, bus))
 	ts.Client().Jar, _ = cookiejar.New(nil)
 	t.Cleanup(ts.Close)
 	return &fixture{t: t, ts: ts, authSvc: authSvc}
@@ -105,7 +105,7 @@ func TestAdminUserManagement(t *testing.T) {
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus)
 	t.Cleanup(statsSvc.Close)
-	f := newFixture(t, authSvc, proxySvc, statsSvc)
+	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 
 	// non-admin cannot access admin endpoints
 	f.login("admin@x", "pw")
@@ -161,7 +161,7 @@ func TestAdminCreateUserValidation(t *testing.T) {
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus)
 	t.Cleanup(statsSvc.Close)
-	f := newFixture(t, authSvc, proxySvc, statsSvc)
+	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 
 	f.login("admin@x", "pw")
 	if code := f.do(http.MethodPost, "/api/admin/users", `{"email":"","password":""}`, nil); code != http.StatusBadRequest {
@@ -172,5 +172,35 @@ func TestAdminCreateUserValidation(t *testing.T) {
 	}
 	if code := f.do(http.MethodPost, "/api/admin/users", `{"email":"a@x","password":"p","authorities":[]}`, nil); code != http.StatusConflict {
 		t.Fatalf("duplicate = %d, want 409", code)
+	}
+}
+
+func TestAuditTrail(t *testing.T) {
+	bus := events.NewMemoryBus()
+	authSvc := auth.NewService(auth.NewMemoryStore())
+	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(up.Close)
+	cfg := proxy.NewMemoryConfig()
+	_, _ = cfg.Add(proxy.UpstreamInput{Name: "test", BaseURL: up.URL, Models: []string{"m1"}})
+	proxySvc := proxy.NewService(authSvc, bus, cfg)
+	statsSvc := stats.NewService(bus)
+	t.Cleanup(statsSvc.Close)
+	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
+
+	f.login("admin@x", "pw")
+	f.do(http.MethodPost, "/api/keys", `{"name":"k"}`, nil)
+	f.do(http.MethodPost, "/api/login", `{"email":"admin@x","password":"wrong"}`, nil)
+
+	var entries []stats.AuditEntry
+	if code := f.do(http.MethodGet, "/api/admin/audit", "", &entries); code != http.StatusOK {
+		t.Fatalf("audit = %d", code)
+	}
+	actions := map[string]int{}
+	for _, e := range entries {
+		actions[e.Action]++
+	}
+	if actions["login.success"] == 0 || actions["apikey.created"] == 0 || actions["login.failed"] == 0 {
+		t.Fatalf("audit entries = %+v", entries)
 	}
 }
