@@ -28,7 +28,6 @@ if (typeof document !== 'undefined' && !document.getElementById('ll-token-style'
 
 // Shadow-DOM styles of the components reference the same variables via
 // var(--ll-*); they inherit the values from the document root.
-export const tokens = css`${tokenCSS}`;
 
 export const baseStyles = css`
   :host {
