@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -183,5 +184,60 @@ func TestForwardUnknownModel404(t *testing.T) {
 	}
 	if models := p.Models(ctx); len(models) != 1 || models[0] != "m1" {
 		t.Fatalf("models = %v", models)
+	}
+}
+
+func TestCancelledRequestEmits499(t *testing.T) {
+	// upstream streams slowly so we can cancel mid-flight
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher := w.(http.Flusher)
+		for i := 0; i < 100; i++ {
+			if r.Context().Err() != nil {
+				return
+			}
+			_, _ = w.Write([]byte("data: chunk\\n\\n"))
+			flusher.Flush()
+			time.Sleep(10 * time.Millisecond)
+		}
+	}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1"})
+
+	usageEvents := make(chan UsageEvent, 8)
+	p.bus.Subscribe(UsageEventName, func(ev events.Event) {
+		var ue UsageEvent
+		_ = json.Unmarshal(ev.Payload, &ue)
+		usageEvents <- ue
+	})
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
+	body, _ := json.Marshal(map[string]any{"model": "m1", "stream": true})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body))).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	keyCtx, _ := p.KeyFromRequest(req)
+	w := httptest.NewRecorder()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		p.Forward(w, req, keyCtx, body)
+	}()
+	time.Sleep(50 * time.Millisecond) // let some chunks stream
+	cancel()
+	<-done
+
+	select {
+	case ue := <-usageEvents:
+		if ue.Status != StatusClientClosedRequest {
+			t.Fatalf("status = %d, want 499", ue.Status)
+		}
+		if ue.Stream != true {
+			t.Fatalf("stream flag = %v", ue.Stream)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("no usage event for cancelled request")
 	}
 }
