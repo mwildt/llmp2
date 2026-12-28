@@ -12,7 +12,7 @@ export LLMP2_UPSTREAM_MODELS="gpt-4o-mini,gpt-4o"
 go run ./cmd/llmp2
 ```
 
-- `http://localhost:8080/` – SPA-Platzhalter (Login)
+- SPAs: `http://localhost:8080/` (Login), `/developer`, `/admin`, `/usage` – vorher einmal im Ordner `web/` bauen: `npm install && npm run build`
 - Bootstrap-Admin: `admin@localhost` / `admin` (überschreibbar via `LLMP2_ADMIN_EMAIL`/`LLMP2_ADMIN_PASSWORD`)
 - Upstreams lassen sich per Admin-API verwalten; der Env-Upstream wird nur beim ersten Start als Seed angelegt
 
@@ -54,6 +54,7 @@ curl http://localhost:8080/v1/chat/completions \
 | `LLMP2_UPSTREAM_BASE_URL` | OpenAI | Upstream-Base-URL |
 | `LLMP2_UPSTREAM_API_KEY` | – | Upstream-API-Key |
 | `LLMP2_UPSTREAM_MODELS` | `gpt-4o-mini` | kommagetrennte Modellliste |
+| `LLMP2_WEB_DIR` | `./web/apps` | Verzeichnis der gebauten SPA-Dists |
 
 ## Entwicklung
 

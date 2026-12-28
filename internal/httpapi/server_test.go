@@ -29,7 +29,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *bytes.Buffer) {
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus)
 	t.Cleanup(statsSvc.Close)
-	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc, bus))
+	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc, bus, ""))
 	ts.Client().Jar, _ = cookiejar.New(nil)
 	t.Cleanup(ts.Close)
 	return ts, nil

@@ -28,7 +28,7 @@ type userSummary struct {
 
 func newFixture(t *testing.T, authSvc *auth.Service, proxySvc *proxy.Service, statsSvc *stats.Service, bus events.Bus) *fixture {
 	t.Helper()
-	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc, bus))
+	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc, bus, ""))
 	ts.Client().Jar, _ = cookiejar.New(nil)
 	t.Cleanup(ts.Close)
 	return &fixture{t: t, ts: ts, authSvc: authSvc}

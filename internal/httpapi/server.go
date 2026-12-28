@@ -5,6 +5,8 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,14 +25,24 @@ type Server struct {
 	proxy  *proxy.Service
 	stats  *stats.Service
 	bus    events.Bus
+	webDir string
 	mux    *http.ServeMux
 }
 
-// New builds the server and registers all routes.
-func New(a *auth.Service, p *proxy.Service, st *stats.Service, bus events.Bus) *Server {
-	s := &Server{auth: a, proxy: p, stats: st, bus: bus, mux: http.NewServeMux()}
+// New builds the server and registers all routes. webDir is the directory
+// containing the built SPA dists (web/apps); empty disables static hosting.
+func New(a *auth.Service, p *proxy.Service, st *stats.Service, bus events.Bus, webDir string) *Server {
+	s := &Server{auth: a, proxy: p, stats: st, bus: bus, webDir: webDir, mux: http.NewServeMux()}
 	s.routes()
 	return s
+}
+
+// spaApps maps URL path prefixes to app directory names under webDir.
+var spaApps = map[string]string{
+	"":           "login",
+	"/developer": "developer",
+	"/admin":     "admin",
+	"/usage":     "usage",
 }
 
 // audit publishes a security-relevant action on the bus.
@@ -480,26 +492,55 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
 }
 
-// --- SPA hosting (placeholder pages until the Lit apps are built) ---
+// --- SPA hosting: built Lit apps from webDir, placeholder as fallback ---
 
 func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
-	switch strings.TrimSuffix(r.URL.Path, "/") {
-	case "", "/developer", "/admin", "/usage":
-		_, u, ok := s.session(r)
-		var nav string
-		if ok {
-			nav = `<nav><a href="/">Login</a> · <a href="/developer">Developer</a> · <a href="/admin">Admin</a> · <a href="/usage">Usage</a></nav>`
-			if !auth.HasAuthority(u.Authorities, "admin", "*") {
-				nav = `<nav><a href="/">Login</a> · <a href="/developer">Developer</a> · <a href="/usage">Usage</a></nav>`
+	prefix := strings.TrimSuffix(r.URL.Path, "/")
+	app, ok := spaApps[prefix]
+	if !ok {
+		// asset paths like /developer/assets/x.js
+		for p, a := range spaApps {
+			if p != "" && strings.HasPrefix(r.URL.Path, p+"/") {
+				prefix, app, ok = p, a, true
+				break
 			}
-		} else {
-			nav = `<nav><a href="/">Login</a></nav>`
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte("<!doctype html><html><head><title>llmp2</title></head><body><h1>llmp2</h1>" + nav + "<p>SPA placeholder – Lit apps kommen in einem späteren Schritt.</p></body></html>"))
-	default:
-		http.NotFound(w, r)
+		if !ok {
+			// everything else falls back to the login app (base "/")
+			prefix, app = "/", spaApps[""]
+			ok = true
+		}
 	}
+
+	if s.webDir != "" {
+		dir := filepath.Join(s.webDir, app, "dist")
+		if _, err := os.Stat(dir); err == nil {
+			sub := r.URL.Path
+			if prefix != "" {
+				sub = strings.TrimPrefix(sub, prefix)
+			}
+			if sub == "" || sub == "/" {
+				http.ServeFile(w, r, filepath.Join(dir, "index.html"))
+				return
+			}
+			http.StripPrefix(prefix, http.FileServer(http.Dir(dir))).ServeHTTP(w, r)
+			return
+		}
+	}
+
+	// fallback placeholder when the apps are not built yet
+	_, u, ok := s.session(r)
+	var nav string
+	if ok {
+		nav = `<nav><a href="/">Login</a> · <a href="/developer">Developer</a> · <a href="/admin">Admin</a> · <a href="/usage">Usage</a></nav>`
+		if !auth.HasAuthority(u.Authorities, "admin", "*") {
+			nav = `<nav><a href="/">Login</a> · <a href="/developer">Developer</a> · <a href="/usage">Usage</a></nav>`
+		}
+	} else {
+		nav = `<nav><a href="/">Login</a></nav>`
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write([]byte("<!doctype html><html><head><title>llmp2</title></head><body><h1>llmp2</h1>" + nav + "<p>SPAs nicht gebaut – <code>npm run build</code> im Ordner web/ ausführen.</p></body></html>"))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

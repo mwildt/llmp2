@@ -39,7 +39,7 @@ func main() {
 	statsSvc := stats.NewService(bus)
 	defer statsSvc.Close()
 
-	srv := httpapi.New(authSvc, proxySvc, statsSvc, bus)
+	srv := httpapi.New(authSvc, proxySvc, statsSvc, bus, cfg.WebDir)
 	log.Printf("llmp2 listening on %s (upstream %s)", cfg.ListenAddr, cfg.UpstreamBaseURL)
 	log.Fatal(http.ListenAndServe(cfg.ListenAddr, srv))
 }
