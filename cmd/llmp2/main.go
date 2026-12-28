@@ -17,7 +17,11 @@ func main() {
 	cfg := config.FromEnv()
 	bus := events.NewMemoryBus()
 
-	authStore := auth.NewMemoryStore()
+	authStore, err := auth.OpenSqliteStore(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("auth store: %v", err)
+	}
+	defer authStore.Close()
 	authSvc := auth.NewService(authStore)
 	if err := authSvc.EnsureBootstrapAdmin(cfg.AdminEmail, cfg.AdminPassword); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)

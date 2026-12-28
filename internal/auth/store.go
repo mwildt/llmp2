@@ -6,6 +6,7 @@ package auth
 type Store interface {
 	CreateUser(u User) error
 	UpdateUser(u User) error
+	DeleteUser(id string) error
 	GetUser(id string) (User, bool)
 	GetUserByEmail(email string) (User, bool)
 	ListUsers() []User
