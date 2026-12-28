@@ -20,20 +20,27 @@ import (
 
 // UsageEvent is the fire-and-forget event emitted per proxied request.
 type UsageEvent struct {
-	RequestID    string    `json:"request_id"`
-	KeyID        string    `json:"key_id"`
-	UserID       string    `json:"user_id"`
-	Email        string    `json:"email"`
-	Model        string    `json:"model"`
-	PromptTokens int64     `json:"prompt_tokens"`
-	TotalTokens  int64     `json:"total_tokens"`
-	LatencyMS    int64     `json:"latency_ms"`
-	Status       int       `json:"status"`
-	Stream       bool      `json:"stream"`
-	Timestamp    time.Time `json:"timestamp"`
+	KeyID             string    `json:"key_id"`
+	UserID            string    `json:"user_id"`
+	Email             string    `json:"email"`
+	Model             string    `json:"model"`         // public model name
+	ProviderID        string    `json:"provider_id"`
+	ProviderName      string    `json:"provider_name"`
+	UpstreamModel     string    `json:"upstream_model"` // real model at the provider
+	PromptTokens      int64     `json:"prompt_tokens"`
+	CompletionTokens  int64     `json:"completion_tokens"`
+	TotalTokens       int64     `json:"total_tokens"`
+	LatencyMS         int64     `json:"latency_ms"`
+	Status            int       `json:"status"`
+	Stream            bool      `json:"stream"`
+	Timestamp         time.Time `json:"timestamp"`
 }
 
 const UsageEventName = "usage.requested"
+
+// StatusClientClosedRequest marks requests the client aborted mid-response
+// (nginx convention).
+const StatusClientClosedRequest = 499
 
 // Service is the chat-proxy module.
 type Service struct {
@@ -127,11 +134,11 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 	if err != nil {
 		if errors.Is(err, errProviderThrottled) {
 			writeThrottled(w, err.Error())
-			s.emit(ctx, req.Model, req.Stream, start, http.StatusTooManyRequests)
+			s.emit(ctx, provider, model, req.Stream, start, http.StatusTooManyRequests)
 			return
 		}
 		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
-		s.emit(ctx, req.Model, req.Stream, start, http.StatusBadGateway)
+		s.emit(ctx, provider, model, req.Stream, start, http.StatusBadGateway)
 		return
 	}
 	defer up.Body.Close()
@@ -143,11 +150,13 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 	usage := extractUsage(up, req.Stream)
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
+	clientGone := false
 	for {
 		n, readErr := up.Body.Read(buf)
 		if n > 0 {
 			if _, werr := w.Write(buf[:n]); werr != nil {
-				return
+				clientGone = true
+				break
 			}
 			if flusher != nil {
 				flusher.Flush()
@@ -157,8 +166,15 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 			break
 		}
 	}
+	status := up.StatusCode
+	if clientGone || r.Context().Err() != nil {
+		// the client went away mid-response: 499 is the convention for
+		// "client closed request" (nginx). The usage of the tokens actually
+		// streamed so far is still recorded.
+		status = StatusClientClosedRequest
+	}
 	s.limiter.recordTokens("key:"+ctx.Key.ID, totalTokensOf(usage))
-	s.emitWithUsage(ctx, req.Model, req.Stream, usage, start, up.StatusCode)
+	s.emitWithUsage(ctx, provider, model, req.Stream, usage, start, status)
 }
 
 func itoa(n int) string {
@@ -218,8 +234,9 @@ func (s *Service) upstream(ctx context.Context, p Provider, body []byte) (*http.
 // chunk when stream_options.include_usage is set; otherwise zeros.
 type usagePayload struct {
 	Usage *struct {
-		PromptTokens int64 `json:"prompt_tokens"`
-		TotalTokens  int64 `json:"total_tokens"`
+		PromptTokens     int64 `json:"prompt_tokens"`
+		CompletionTokens int64 `json:"completion_tokens"`
+		TotalTokens      int64 `json:"total_tokens"`
 	} `json:"usage"`
 }
 
@@ -242,28 +259,32 @@ func extractUsage(up *http.Response, isStream bool) usagePayload {
 	return u
 }
 
-func (s *Service) emitWithUsage(ctx auth.KeyContext, model string, stream bool, u usagePayload, start time.Time, status int) {
+func (s *Service) emitWithUsage(ctx auth.KeyContext, provider Provider, model Model, stream bool, u usagePayload, start time.Time, status int) {
 	latency := time.Since(start).Milliseconds()
 	ev := UsageEvent{
-		KeyID:     ctx.Key.ID,
-		UserID:    ctx.Owner.ID,
-		Email:     ctx.Owner.Email,
-		Model:     model,
-		LatencyMS: latency,
-		Status:    status,
-		Stream:    stream,
-		Timestamp: time.Now().UTC(),
+		KeyID:         ctx.Key.ID,
+		UserID:        ctx.Owner.ID,
+		Email:         ctx.Owner.Email,
+		Model:         model.PublicName,
+		ProviderID:     provider.ID,
+		ProviderName:   provider.Name,
+		UpstreamModel: model.UpstreamModel,
+		LatencyMS:     latency,
+		Status:        status,
+		Stream:        stream,
+		Timestamp:     time.Now().UTC(),
 	}
 	if u.Usage != nil {
 		ev.PromptTokens = u.Usage.PromptTokens
+		ev.CompletionTokens = u.Usage.CompletionTokens
 		ev.TotalTokens = u.Usage.TotalTokens
 	}
 	payload, _ := json.Marshal(ev)
 	s.bus.Publish(events.Event{Name: UsageEventName, Payload: payload})
 }
 
-func (s *Service) emit(ctx auth.KeyContext, model string, stream bool, start time.Time, status int) {
-	s.emitWithUsage(ctx, model, stream, usagePayload{}, start, status)
+func (s *Service) emit(ctx auth.KeyContext, provider Provider, model Model, stream bool, start time.Time, status int) {
+	s.emitWithUsage(ctx, provider, model, stream, usagePayload{}, start, status)
 }
 
 func copyHeaders(dst, src http.Header) {

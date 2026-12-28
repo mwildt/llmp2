@@ -104,7 +104,7 @@ func TestAdminUserManagement(t *testing.T) {
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
 	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
 	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 
@@ -161,7 +161,7 @@ func TestAdminCreateUserValidation(t *testing.T) {
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
 	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
 	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 
@@ -187,7 +187,7 @@ func TestAuditTrail(t *testing.T) {
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
 	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
 	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 
@@ -216,7 +216,7 @@ func TestProviderModelOnboardingAndGroupRelease(t *testing.T) {
 	t.Cleanup(up.Close)
 	cfg := proxy.NewMemoryConfig()
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
 	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 
@@ -324,7 +324,7 @@ func TestProviderKeyValidationAndRemoteModels(t *testing.T) {
 	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
 	cfg := proxy.NewMemoryConfig()
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
 	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
 	f.login("admin@x", "pw")

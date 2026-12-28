@@ -38,7 +38,7 @@ func main() {
 		}
 	}
 	proxySvc := proxy.NewService(authSvc, bus, proxyCfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, cfg.DataDir)
 	defer statsSvc.Close()
 
 	srv := httpapi.New(authSvc, proxySvc, statsSvc, bus, cfg.WebDir)

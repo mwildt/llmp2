@@ -3,27 +3,58 @@
 package stats
 
 import (
+	"database/sql"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"sort"
 	"sync"
 	"time"
 
 	"github.com/mwildt/llmp2/internal/core/events"
 	"github.com/mwildt/llmp2/internal/proxy"
+	_ "modernc.org/sqlite"
 )
 
-// Record is a single stored usage row (kept in memory for the MVP).
+// Record is a single stored usage row, persisted to SQLite and JSONL.
 type Record struct {
-	KeyID        string    `json:"key_id"`
-	UserID       string    `json:"user_id"`
-	Email        string    `json:"email"`
-	Model        string    `json:"model"`
-	PromptTokens int64     `json:"prompt_tokens"`
-	TotalTokens  int64     `json:"total_tokens"`
-	LatencyMS    int64     `json:"latency_ms"`
-	Status       int       `json:"status"`
-	Timestamp    time.Time `json:"timestamp"`
+	KeyID             string    `json:"key_id"`
+	UserID            string    `json:"user_id"`
+	Email             string    `json:"email"`
+	Model             string    `json:"model"`
+	ProviderID        string    `json:"provider_id"`
+	ProviderName      string    `json:"provider_name"`
+	UpstreamModel     string    `json:"upstream_model"`
+	PromptTokens      int64     `json:"prompt_tokens"`
+	CompletionTokens  int64     `json:"completion_tokens"`
+	TotalTokens       int64     `json:"total_tokens"`
+	LatencyMS         int64     `json:"latency_ms"`
+	Status            int       `json:"status"`
+	Stream            bool      `json:"stream"`
+	Timestamp         time.Time `json:"timestamp"`
 }
+
+const recordSchema = `
+CREATE TABLE IF NOT EXISTS records (
+	id                INTEGER PRIMARY KEY AUTOINCREMENT,
+	timestamp         TIMESTAMP NOT NULL,
+	user_id           TEXT NOT NULL,
+	email             TEXT NOT NULL,
+	key_id            TEXT NOT NULL,
+	model             TEXT NOT NULL,
+	provider_id       TEXT NOT NULL,
+	provider_name     TEXT NOT NULL,
+	upstream_model    TEXT NOT NULL,
+	prompt_tokens     INTEGER NOT NULL,
+	completion_tokens INTEGER NOT NULL,
+	total_tokens      INTEGER NOT NULL,
+	latency_ms        INTEGER NOT NULL,
+	status            INTEGER NOT NULL,
+	stream            INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_records_ts ON records (timestamp);
+CREATE INDEX IF NOT EXISTS idx_records_user ON records (user_id);
+`
 
 // AuditEntry is a security-relevant event (login, key operations, admin changes).
 type AuditEntry struct {
@@ -62,6 +93,8 @@ type Service struct {
 	aggregates map[aggKey]Aggregate
 	in        chan Record
 	done      chan struct{}
+	db        *sql.DB
+	jsonl     *os.File
 
 	priceMu sync.RWMutex
 	prices  map[string]Price
@@ -80,12 +113,20 @@ type aggKey struct {
 }
 
 // NewService creates the service and subscribes to usage events on the bus.
-func NewService(bus events.Bus) *Service {
+// dir != "" enables persistence: SQLite (dir/stats.db) and JSONL
+// (dir/usage.jsonl); dir == "" keeps everything in memory (tests).
+func NewService(bus events.Bus, dir string) *Service {
 	s := &Service{
 		aggregates: map[aggKey]Aggregate{},
 		in:         make(chan Record, 1024),
 		done:       make(chan struct{}),
 		prices:     map[string]Price{},
+	}
+	if dir != "" {
+		if err := s.openPersistence(dir); err != nil {
+			// degrade to in-memory instead of refusing to start
+			s.closePersistence()
+		}
 	}
 	go s.writer()
 	bus.Subscribe(AuditEventName, func(ev events.Event) {
@@ -111,6 +152,47 @@ func NewService(bus events.Bus) *Service {
 		}
 	})
 	return s
+}
+
+func (s *Service) openPersistence(dir string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", filepath.Join(dir, "stats.db")+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(recordSchema); err != nil {
+		db.Close()
+		return err
+	}
+	s.db = db
+	f, err := os.OpenFile(filepath.Join(dir, "usage.jsonl"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	if err != nil {
+		db.Close()
+		s.db = nil
+		return err
+	}
+	s.jsonl = f
+	return nil
+}
+
+func (s *Service) closePersistence() {
+	if s.jsonl != nil {
+		s.jsonl.Close() //nolint:errcheck
+		s.jsonl = nil
+	}
+	if s.db != nil {
+		s.db.Close() //nolint:errcheck
+		s.db = nil
+	}
+}
+
+// Close stops the batch writer and flushes pending records.
+func (s *Service) Close() {
+	close(s.done)
+	s.closePersistence()
 }
 
 // writer is the batch writer goroutine.
@@ -142,6 +224,7 @@ func (s *Service) writer() {
 }
 
 func (s *Service) store(batch []Record) {
+	s.persist(batch)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.records = append(s.records, batch...)
@@ -210,9 +293,44 @@ func (s *Service) costOf(model string, prompt, total int64) float64 {
 	return float64(prompt)/1e6*p.PromptPer1M + float64(completion)/1e6*p.CompletionPer1M
 }
 
-// Close stops the batch writer and flushes pending records.
-func (s *Service) Close() {
-	close(s.done)
+
+// persist writes the batch to SQLite and the JSONL log. Failures never
+// affect the proxy path (stats is best-effort).
+func (s *Service) persist(batch []Record) {
+	if s.db == nil && s.jsonl == nil {
+		return
+	}
+	if s.db != nil {
+		tx, err := s.db.Begin()
+		if err == nil {
+			stmt, err := tx.Prepare(`INSERT INTO records
+				(timestamp, user_id, email, key_id, model, provider_id, provider_name, upstream_model,
+				 prompt_tokens, completion_tokens, total_tokens, latency_ms, status, stream)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			if err == nil {
+				for _, r := range batch {
+					stream := 0
+					if r.Stream {
+						stream = 1
+					}
+					_, _ = stmt.Exec(r.Timestamp, r.UserID, r.Email, r.KeyID, r.Model,
+						r.ProviderID, r.ProviderName, r.UpstreamModel,
+						r.PromptTokens, r.CompletionTokens, r.TotalTokens, r.LatencyMS, r.Status, stream)
+				}
+				stmt.Close()
+			}
+			_ = tx.Commit()
+		}
+	}
+	if s.jsonl != nil {
+		buf := make([]byte, 0, 512*len(batch))
+		for _, r := range batch {
+			line, _ := json.Marshal(r)
+			buf = append(buf, line...)
+			buf = append(buf, '\n')
+		}
+		_, _ = s.jsonl.Write(buf)
+	}
 }
 
 // Aggregates returns rollups merged into the requested bucket

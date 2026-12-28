@@ -1,12 +1,17 @@
 package stats
 
 import (
+	"database/sql"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/mwildt/llmp2/internal/core/events"
 	"github.com/mwildt/llmp2/internal/proxy"
+	_ "modernc.org/sqlite"
 )
 
 func publishUsage(t *testing.T, bus events.Bus, u proxy.UsageEvent) {
@@ -20,7 +25,7 @@ func publishUsage(t *testing.T, bus events.Bus, u proxy.UsageEvent) {
 
 func TestAggregation(t *testing.T) {
 	bus := events.NewMemoryBus()
-	svc := NewService(bus)
+	svc := NewService(bus, "")
 	defer svc.Close()
 
 	ts := time.Now().UTC()
@@ -73,7 +78,7 @@ func TestBusEvents(t *testing.T) {
 
 func TestBucketAggregation(t *testing.T) {
 	bus := events.NewMemoryBus()
-	svc := NewService(bus)
+	svc := NewService(bus, "")
 	defer svc.Close()
 
 	base := time.Date(2026, 1, 5, 10, 30, 0, 0, time.UTC) // Monday
@@ -108,7 +113,7 @@ func TestBucketAggregation(t *testing.T) {
 
 func TestCostTracking(t *testing.T) {
 	bus := events.NewMemoryBus()
-	svc := NewService(bus)
+	svc := NewService(bus, "")
 	defer svc.Close()
 	svc.SetPrice(Price{Model: "m1", PromptPer1M: 1, CompletionPer1M: 2}) // 1 / 2 credits per 1M
 
@@ -134,5 +139,70 @@ func TestCostTracking(t *testing.T) {
 	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m2", TotalTokens: 999, Timestamp: base})
 	if ps := svc.Prices(); len(ps) != 1 || ps[0].Model != "m1" {
 		t.Fatalf("prices = %+v", ps)
+	}
+}
+
+func TestPersistenceSQLiteAndJSONL(t *testing.T) {
+	dir := t.TempDir()
+	bus := events.NewMemoryBus()
+	svc := NewService(bus, dir)
+
+	ts := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
+	publishUsage(t, bus, proxy.UsageEvent{
+		KeyID: "key_1", UserID: "usr_1", Email: "max@x.de",
+		Model: "openai/gpt-4o", ProviderID: "prv_1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
+		PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18,
+		LatencyMS: 123, Status: 200, Stream: true, Timestamp: ts,
+	})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(svc.Records("", time.Time{})) < 1 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	svc.Close()
+
+	// JSONL: eine zeile mit allen feldern
+	raw, err := os.ReadFile(filepath.Join(dir, "usage.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("jsonl lines = %d", len(lines))
+	}
+	var rec Record
+	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Model != "openai/gpt-4o" || rec.ProviderName != "OpenAI" || rec.UpstreamModel != "gpt-4o" ||
+		rec.Email != "max@x.de" || rec.KeyID != "key_1" || rec.UserID != "usr_1" ||
+		rec.PromptTokens != 11 || rec.CompletionTokens != 7 || rec.TotalTokens != 18 ||
+		rec.LatencyMS != 123 || rec.Status != 200 || !rec.Stream {
+		t.Fatalf("jsonl record = %+v", rec)
+	}
+
+	// SQLite: eine row mit allen spalten
+	db, err := sql.Open("sqlite", filepath.Join(dir, "stats.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var (
+		gotUserID, gotEmail, gotKeyID, gotModel, gotProviderID, gotProviderName, gotUpstream string
+		gotPrompt, gotCompletion, gotTotal, gotLatency, gotStatus, gotStream                  int64
+	)
+	err = db.QueryRow(`SELECT user_id, email, key_id, model, provider_id, provider_name, upstream_model,
+		prompt_tokens, completion_tokens, total_tokens, latency_ms, status, stream FROM records`).Scan(
+		&gotUserID, &gotEmail, &gotKeyID, &gotModel, &gotProviderID, &gotProviderName, &gotUpstream,
+		&gotPrompt, &gotCompletion, &gotTotal, &gotLatency, &gotStatus, &gotStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotUserID != "usr_1" || gotEmail != "max@x.de" || gotKeyID != "key_1" || gotModel != "openai/gpt-4o" ||
+		gotProviderID != "prv_1" || gotProviderName != "OpenAI" || gotUpstream != "gpt-4o" ||
+		gotPrompt != 11 || gotCompletion != 7 || gotTotal != 18 || gotLatency != 123 || gotStatus != 200 || gotStream != 1 {
+		t.Fatalf("sqlite row = %s %s %s %s %s %s %s %d %d %d %d %d %d",
+			gotUserID, gotEmail, gotKeyID, gotModel, gotProviderID, gotProviderName, gotUpstream,
+			gotPrompt, gotCompletion, gotTotal, gotLatency, gotStatus, gotStream)
 	}
 }

@@ -28,7 +28,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *bytes.Buffer) {
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
 	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
-	statsSvc := stats.NewService(bus)
+	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
 	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc, bus, ""))
 	ts.Client().Jar, _ = cookiejar.New(nil)
