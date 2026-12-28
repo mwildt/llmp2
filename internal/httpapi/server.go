@@ -54,7 +54,17 @@ func (s *Server) audit(actor, action, target string) {
 	s.bus.Publish(events.Event{Name: stats.AuditEventName, Payload: payload})
 }
 
-func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// HTML (especially the import maps in the apps' index.html) must not be
+	// heuristically cached by browsers, otherwise frontend updates need a
+	// hard reload. Assets under /vendor and the module sources keep default
+	// caching.
+	if strings.HasSuffix(r.URL.Path, ".html") || r.URL.Path == "/" ||
+		r.URL.Path == "/developer" || r.URL.Path == "/admin" || r.URL.Path == "/usage" {
+		w.Header().Set("Cache-Control", "no-cache")
+	}
+	s.mux.ServeHTTP(w, r)
+}
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
