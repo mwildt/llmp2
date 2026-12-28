@@ -89,7 +89,15 @@ class DeveloperApp extends LitElement {
           messages: [{ role: 'user', content: this.testPrompt || 'Sag kurz Hallo.' }],
         }),
       });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      if (!res.ok) {
+        const body = await res.text().catch(() => '');
+        let msg = 'HTTP ' + res.status;
+        try {
+          const err = JSON.parse(body)?.error;
+          if (err?.message) msg += ' – ' + err.message;
+        } catch { if (body) msg += ' – ' + body.slice(0, 200); }
+        throw new Error(msg);
+      }
       // read SSE stream
       const reader = res.body.getReader();
       const dec = new TextDecoder();
