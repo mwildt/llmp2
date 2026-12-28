@@ -73,16 +73,21 @@ type Price struct {
 
 // Aggregate is a precomputed rollup for one bucket.
 type Aggregate struct {
-	Model        string    `json:"model"`
-	KeyID        string    `json:"key_id"`
-	UserID       string    `json:"user_id"`
-	Requests     int64     `json:"requests"`
-	PromptTokens int64     `json:"prompt_tokens"`
-	TotalTokens  int64     `json:"total_tokens"`
-	AvgLatencyMS int64     `json:"avg_latency_ms"`
-	Errors       int64     `json:"errors"`
-	Cost         float64   `json:"cost"`
-	Bucket       time.Time `json:"bucket"`
+	Dim               string    `json:"dim"` // dimension value (email, model or provider name)
+	Model             string    `json:"model"`
+	ProviderID        string    `json:"provider_id"`
+	ProviderName      string    `json:"provider_name"`
+	KeyID             string    `json:"key_id"`
+	UserID            string    `json:"user_id"`
+	Email             string    `json:"email"`
+	Requests          int64     `json:"requests"`
+	PromptTokens      int64     `json:"prompt_tokens"`
+	CompletionTokens  int64     `json:"completion_tokens"`
+	TotalTokens       int64     `json:"total_tokens"`
+	AvgLatencyMS      int64     `json:"avg_latency_ms"`
+	Errors            int64     `json:"errors"`
+	Cost              float64   `json:"cost"`
+	Bucket            time.Time `json:"bucket"`
 }
 
 // Service consumes usage events and keeps aggregates in memory.
@@ -90,7 +95,6 @@ type Aggregate struct {
 type Service struct {
 	mu        sync.RWMutex
 	records   []Record
-	aggregates map[aggKey]Aggregate
 	in        chan Record
 	done      chan struct{}
 	db        *sql.DB
@@ -106,18 +110,11 @@ type Service struct {
 // AuditEventName is the bus event that carries audit entries.
 const AuditEventName = "audit.logged"
 
-type aggKey struct {
-	hour  string
-	model string
-	keyID string
-}
-
 // NewService creates the service and subscribes to usage events on the bus.
 // dir != "" enables persistence: SQLite (dir/stats.db) and JSONL
 // (dir/usage.jsonl); dir == "" keeps everything in memory (tests).
 func NewService(bus events.Bus, dir string) *Service {
 	s := &Service{
-		aggregates: map[aggKey]Aggregate{},
 		in:         make(chan Record, 1024),
 		done:       make(chan struct{}),
 		prices:     map[string]Price{},
@@ -228,22 +225,6 @@ func (s *Service) store(batch []Record) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.records = append(s.records, batch...)
-	for _, r := range batch {
-		k := aggKey{hour: r.Timestamp.UTC().Format("2006-01-02T15"), model: r.Model, keyID: r.KeyID}
-		a := s.aggregates[k]
-		a.Model = r.Model
-		a.KeyID = r.KeyID
-		a.UserID = r.UserID
-		a.Bucket, _ = time.Parse("2006-01-02T15", k.hour)
-		a.Requests++
-		a.PromptTokens += r.PromptTokens
-		a.TotalTokens += r.TotalTokens
-		a.AvgLatencyMS = (a.AvgLatencyMS*(a.Requests-1) + r.LatencyMS) / a.Requests
-		if r.Status >= 400 {
-			a.Errors++
-		}
-		s.aggregates[k] = a
-	}
 }
 
 // Audit returns the most recent audit entries (newest first).
@@ -333,53 +314,69 @@ func (s *Service) persist(batch []Record) {
 	}
 }
 
-// Aggregates returns rollups merged into the requested bucket
-// (hour, day, week, month; default day), filtered by user id (empty = all).
-func (s *Service) Aggregates(userID string, since time.Time, bucket string) []Aggregate {
+// Aggregates returns rollups grouped by bucket (hour, day, week, month) and
+// dimension (user, model, provider), filtered by user id (empty = all) and
+// start time.
+func (s *Service) Aggregates(userID string, since time.Time, bucket, dim string) []Aggregate {
 	s.mu.RLock()
-	hourly := make([]Aggregate, 0, len(s.aggregates))
-	for _, a := range s.aggregates {
-		if userID != "" && a.UserID != userID {
-			continue
-		}
-		if a.Bucket.Before(since) {
-			continue
-		}
-		hourly = append(hourly, a)
-	}
-	s.mu.RUnlock()
-
-	type mergeKey struct {
+	defer s.mu.RUnlock()
+	type key struct {
 		bucket string
-		model  string
-		keyID  string
+		dim    string
 	}
-	merged := map[mergeKey]Aggregate{}
-	for _, a := range hourly {
-		b := truncateBucket(a.Bucket, bucket)
-		k := mergeKey{bucket: b.Format(time.RFC3339), model: a.Model, keyID: a.KeyID}
-		m := merged[k]
-		m.Model = a.Model
-		m.KeyID = a.KeyID
-		m.UserID = a.UserID
-		m.Bucket = b
-		m.Requests += a.Requests
-		m.PromptTokens += a.PromptTokens
-		m.TotalTokens += a.TotalTokens
-		if m.Requests > 0 {
-			m.AvgLatencyMS = (m.AvgLatencyMS*(m.Requests-a.Requests) + a.AvgLatencyMS*a.Requests) / m.Requests
+	merged := map[key]*Aggregate{}
+	latencySum := map[key]int64{}
+	for _, r := range s.records {
+		if userID != "" && r.UserID != userID {
+			continue
 		}
-		m.Errors += a.Errors
-		m.Cost = s.costOf(m.Model, m.PromptTokens, m.TotalTokens)
-		merged[k] = m
+		if r.Timestamp.Before(since) {
+			continue
+		}
+		b := truncateBucket(r.Timestamp, bucket)
+		dimVal := r.Model
+		switch dim {
+		case "user":
+			if r.Email != "" {
+				dimVal = r.Email
+			} else {
+				dimVal = r.UserID
+			}
+		case "provider":
+			if r.ProviderName != "" {
+				dimVal = r.ProviderName
+			} else {
+				dimVal = r.ProviderID
+			}
+		}
+		k := key{bucket: b.Format(time.RFC3339), dim: dimVal}
+		a := merged[k]
+		if a == nil {
+			a = &Aggregate{Dim: dimVal, Bucket: b,
+				Model: r.Model, ProviderID: r.ProviderID, ProviderName: r.ProviderName,
+				KeyID: r.KeyID, UserID: r.UserID, Email: r.Email}
+			merged[k] = a
+		}
+		a.Requests++
+		a.PromptTokens += r.PromptTokens
+		a.CompletionTokens += r.CompletionTokens
+		a.TotalTokens += r.TotalTokens
+		latencySum[k] += r.LatencyMS
+		if r.Status >= 400 {
+			a.Errors++
+		}
 	}
 	out := make([]Aggregate, 0, len(merged))
-	for _, m := range merged {
-		out = append(out, m)
+	for k, a := range merged {
+		if a.Requests > 0 {
+			a.AvgLatencyMS = latencySum[k] / a.Requests
+		}
+		a.Cost = s.costOf(a.Model, a.PromptTokens, a.TotalTokens)
+		out = append(out, *a)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Bucket.Equal(out[j].Bucket) {
-			return out[i].Model < out[j].Model
+			return out[i].Dim < out[j].Dim
 		}
 		return out[i].Bucket.Before(out[j].Bucket)
 	})

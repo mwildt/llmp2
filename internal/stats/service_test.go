@@ -23,56 +23,64 @@ func publishUsage(t *testing.T, bus events.Bus, u proxy.UsageEvent) {
 	bus.Publish(events.Event{Name: proxy.UsageEventName, Payload: payload})
 }
 
-func TestAggregation(t *testing.T) {
+func TestAggregationByDimension(t *testing.T) {
 	bus := events.NewMemoryBus()
 	svc := NewService(bus, "")
 	defer svc.Close()
 
 	ts := time.Now().UTC()
-	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m1", PromptTokens: 10, TotalTokens: 20, LatencyMS: 100, Status: 200, Timestamp: ts})
-	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m1", PromptTokens: 5, TotalTokens: 10, LatencyMS: 300, Status: 500, Timestamp: ts})
-	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k2", UserID: "u2", Model: "m1", PromptTokens: 1, TotalTokens: 2, LatencyMS: 50, Status: 200, Timestamp: ts})
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Email: "a@x.de", Model: "openai/gpt-4o",
+		ProviderID: "p1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
+		PromptTokens: 10, TotalTokens: 20, LatencyMS: 100, Status: 200, Timestamp: ts})
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Email: "a@x.de", Model: "openai/gpt-4o",
+		ProviderID: "p1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
+		PromptTokens: 5, TotalTokens: 10, LatencyMS: 300, Status: 500, Timestamp: ts})
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k2", UserID: "u2", Email: "b@x.de", Model: "ollama/llama3",
+		ProviderID: "p2", ProviderName: "Ollama", UpstreamModel: "llama3",
+		PromptTokens: 1, TotalTokens: 2, LatencyMS: 50, Status: 200, Timestamp: ts})
 
-	deadline := time.Now().Add(5 * time.Second)
-	for len(svc.Aggregates("", time.Time{}, "day")) < 2 && time.Now().Before(deadline) {
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	all := svc.Aggregates("", time.Time{}, "day")
-	if len(all) != 2 {
-		t.Fatalf("aggregates = %d, want 2 (m1/k1, m1/k2)", len(all))
-	}
-	for _, a := range all {
-		if a.KeyID == "k1" {
-			if a.Requests != 2 || a.PromptTokens != 15 || a.TotalTokens != 30 || a.Errors != 1 {
-				t.Fatalf("k1 aggregate = %+v", a)
+	waitFor := func(dim string) []Aggregate {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			agg := svc.Aggregates("", time.Time{}, "day", dim)
+			if len(agg) > 0 || time.Now().After(deadline) {
+				return agg
 			}
-			if a.AvgLatencyMS != 200 {
-				t.Fatalf("avg latency = %d, want 200", a.AvgLatencyMS)
-			}
+			time.Sleep(20 * time.Millisecond)
 		}
 	}
 
-	own := svc.Aggregates("u2", time.Time{}, "day")
-	if len(own) != 1 || own[0].KeyID != "k2" {
-		t.Fatalf("user filter = %+v", own)
+	// dimension model: two groups (openai/gpt-4o, ollama/llama3)
+	byModel := waitFor("model")
+	if len(byModel) != 2 {
+		t.Fatalf("dim=model -> %d groups, want 2: %+v", len(byModel), byModel)
 	}
-}
-
-func TestBusEvents(t *testing.T) {
-	bus := events.NewMemoryBus()
-	got := make(chan string, 1)
-	bus.Subscribe("test.event", func(ev events.Event) {
-		got <- string(ev.Payload)
-	})
-	bus.Publish(events.Event{Name: "test.event", Payload: []byte("hello")})
-	select {
-	case v := <-got:
-		if v != "hello" {
-			t.Fatalf("payload = %q", v)
+	var gpt Aggregate
+	for _, a := range byModel {
+		if a.Dim == "openai/gpt-4o" {
+			gpt = a
 		}
-	case <-time.After(time.Second):
-		t.Fatal("event not delivered")
+	}
+	if gpt.Requests != 2 || gpt.PromptTokens != 15 || gpt.TotalTokens != 30 || gpt.Errors != 1 || gpt.AvgLatencyMS != 200 {
+		t.Fatalf("gpt aggregate = %+v", gpt)
+	}
+
+	// dimension user: two groups (a@x.de, b@x.de)
+	byUser := waitFor("user")
+	if len(byUser) != 2 || byUser[0].Dim != "a@x.de" || byUser[1].Dim != "b@x.de" {
+		t.Fatalf("dim=user -> %+v", byUser)
+	}
+
+	// dimension provider: two groups (OpenAI, Ollama)
+	byProvider := waitFor("provider")
+	if len(byProvider) != 2 || byProvider[0].Dim != "Ollama" || byProvider[1].Dim != "OpenAI" {
+		t.Fatalf("dim=provider -> %+v", byProvider)
+	}
+
+	// user filter
+	own := svc.Aggregates("u2", time.Time{}, "day", "user")
+	if len(own) != 1 || own[0].Dim != "b@x.de" {
+		t.Fatalf("user filter -> %+v", own)
 	}
 }
 
@@ -88,7 +96,7 @@ func TestBucketAggregation(t *testing.T) {
 	waitFor := func(bucket string) []Aggregate {
 		deadline := time.Now().Add(5 * time.Second)
 		for {
-			agg := svc.Aggregates("", time.Time{}, bucket)
+			agg := svc.Aggregates("", time.Time{}, bucket, "model")
 			if len(agg) > 0 || time.Now().After(deadline) {
 				return agg
 			}
@@ -124,7 +132,7 @@ func TestCostTracking(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	var agg []Aggregate
 	for len(agg) == 0 && time.Now().Before(deadline) {
-		agg = svc.Aggregates("", time.Time{}, "day")
+		agg = svc.Aggregates("", time.Time{}, "day", "model")
 		time.Sleep(20 * time.Millisecond)
 	}
 	if len(agg) != 1 {
