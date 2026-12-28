@@ -14,6 +14,7 @@ go run ./cmd/llmp2
 
 - `http://localhost:8080/` – SPA-Platzhalter (Login)
 - Bootstrap-Admin: `admin@localhost` / `admin` (überschreibbar via `LLMP2_ADMIN_EMAIL`/`LLMP2_ADMIN_PASSWORD`)
+- Upstreams lassen sich per Admin-API verwalten; der Env-Upstream wird nur beim ersten Start als Seed angelegt
 
 ## API
 
@@ -23,7 +24,12 @@ go run ./cmd/llmp2
 | `POST /api/logout` | Logout |
 | `GET /api/me` | Profil + Authorities |
 | `GET/POST /api/keys`, `DELETE /api/keys/{id}` | API-Keys verwalten |
-| `GET /api/stats?since=RFC3339` | Usage-Rollups (admin: alle, user: eigene) |
+| `GET /api/stats?since=RFC3339&bucket=hour\|day\|week\|month` | Usage-Rollups mit Kosten (admin: alle, user: eigene) |
+| `GET/POST /api/admin/users`, `PUT .../authorities`, `DELETE /{id}` | User-Verwaltung inkl. GDPR-Löschung |
+| `GET/POST/PUT/DELETE /api/admin/upstreams` | Upstream-Verwaltung (Hot-Reload) |
+| `GET/POST/PUT/DELETE /api/admin/groups` | Virtuelle Gruppen (`priority`/`round-robin`) |
+| `GET/PUT /api/admin/prices/{model}` | Preis/Token je Modell (Kosten-Tracking) |
+| `GET /api/admin/audit?limit=` | Audit-Trail |
 | `POST /v1/chat/completions` | OpenAI-kompatibler Chat (Bearer API-Key, SSE-fähig) |
 | `GET /v1/models` | für den Key erlaubte Modelle |
 | `/healthz`, `/readyz` | Liveness/Readiness |
@@ -57,6 +63,8 @@ go test ./...
 go vet ./...
 ```
 
-Module: `internal/auth` (Users, Rollen, Keys, Sessions), `internal/proxy`
-(Upstream-Forwarding, SSE), `internal/stats` (Batch-Consumer, Rollups),
-`internal/core` (Config, Event-Bus), `internal/httpapi` (HTTP-Layer, SPA-Hosting).
+Module: `internal/auth` (Users, Rollen, Keys, Sessions – event-sourced, GDPR-Löschung),
+`internal/proxy` (Upstream-Config, virtuelle Gruppen, Failover, Throttling, SSE),
+`internal/stats` (Batch-Consumer, Rollups, Kosten, Audit),
+`internal/core` (Config, Event-Bus, Event-Store auf SQLite),
+`internal/httpapi` (HTTP-Layer, SPA-Hosting).
