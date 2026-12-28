@@ -16,6 +16,7 @@ class AdminApp extends LitElement {
     newProvider: { type: Object },
     providerCheck: { type: Object }, // {ok, msg, count} nach Schluessel-Pruefung
     remoteModels: { type: Array },
+    remoteModelsLoading: { type: Boolean },
     remoteModelsError: { type: String },
     newModel: { type: Object },
     newModelProvider: { type: String },
@@ -30,6 +31,8 @@ class AdminApp extends LitElement {
     .tabs button[active] { color: var(--ll-text); border-color: var(--ll-primary); }
     .content { padding: 0 1.5rem 2rem; max-width: 1200px; margin: 0 auto; display: grid; gap: 1.25rem; }
     form.inline { display: flex; gap: 0.5rem; align-items: flex-end; flex-wrap: wrap; }
+    form.grid { display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: end; }
+    form.grid ll-button { justify-self: end; }
     .error { color: var(--ll-danger); font-size: 0.85rem; }
     .ok { color: var(--ll-success); font-size: 0.85rem; margin-top: 0.5rem; }
     .muted { color: var(--ll-text-muted); font-size: 0.85rem; }
@@ -44,6 +47,7 @@ class AdminApp extends LitElement {
     this.newProvider = {};
     this.providerCheck = null;
     this.remoteModels = null;
+    this.remoteModelsLoading = false;
     this.newModel = {};
     this.newPrice = {};
   }
@@ -114,18 +118,20 @@ class AdminApp extends LitElement {
     }
   }
 
-  async loadRemoteModels() {
-    this.remoteModelsError = '';
+  async onProviderSelected(providerID) {
+    this.newModelProvider = providerID;
     this.remoteModels = null;
-    if (!this.newModelProvider) {
-      this.remoteModelsError = 'Bitte zuerst einen Provider wählen.';
-      return;
-    }
+    this.remoteModelsLoading = false;
+    this.remoteModelsError = '';
+    if (!providerID) return;
+    this.remoteModelsLoading = true;
     try {
-      const res = await api('/api/admin/providers/' + this.newModelProvider + '/remote-models');
+      const res = await api('/api/admin/providers/' + providerID + '/remote-models');
       this.remoteModels = (res.models || []).map((m) => m.id);
     } catch (err) {
       this.remoteModelsError = err.message;
+    } finally {
+      this.remoteModelsLoading = false;
     }
   }
 
@@ -142,6 +148,7 @@ class AdminApp extends LitElement {
       this.newProvider = {};
     this.providerCheck = null;
     this.remoteModels = null;
+    this.remoteModelsLoading = false;
       await this.load();
     } catch (err) { this.error = err.message; }
   }
@@ -252,7 +259,7 @@ class AdminApp extends LitElement {
   renderProviders() {
     return html`
       <ll-card heading="Provider anlegen">
-        <form class="inline" @submit=${this.createProvider}>
+        <form class="grid" @submit=${this.createProvider}>
           <ll-input label="Name (eindeutig)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, name: e.detail })}></ll-input>
           <ll-input label="Kürzel (optional, Slug)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, slug: e.detail })}></ll-input>
           <ll-input label="Base-URL (inkl. /v1)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, baseURL: e.detail })}></ll-input>
@@ -287,30 +294,21 @@ class AdminApp extends LitElement {
   renderModels() {
     return html`
       <ll-card heading="Modell onboarden">
-        <form class="inline" @submit=${this.onboardModel}>
-          <select @change=${(e) => (this.newModelProvider = e.target.value)}>
-            <option value="" ?selected=${!this.newModelProvider}>Provider wählen…</option>
-            ${(this.providers || []).filter((p) => p.enabled).map((p) =>
-              html`<option value=${p.id} ?selected=${p.id === this.newModelProvider}>${p.name}</option>`)}
-          </select>
-          <ll-button @ll-click=${() => this.loadRemoteModels()}>Modelle des Providers laden</ll-button>
-        </form>
-        ${this.remoteModelsError ? html`<div class="error" style="margin-top:0.5rem">${this.remoteModelsError}</div>` : ''}
-        ${this.remoteModels
-          ? html`<div style="margin-top:0.75rem">
-              <label class="muted">Upstream-Modell aus der Provider-Liste:</label>
-              <select @change=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.target.value })}>
-                <option value="">– wählen –</option>
-                ${this.remoteModels.map((id) => html`<option value=${id} ?selected=${id === this.newModel?.upstreamModel}>${id}</option>`)}
-              </select>
-            </div>`
-          : ''}
-        <form class="inline" style="margin-top:0.75rem" @submit=${this.onboardModel}>
-          <ll-input label="Upstream-Modell" .value=${this.newModel?.upstreamModel || ''} @ll-input=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.detail })}></ll-input>
+        <form class="grid" @submit=${this.onboardModel}>
+          <ll-select label="Provider"
+            .options=${(this.providers || []).filter((p) => p.enabled).map((p) => ({ value: p.id, label: p.name }))}
+            .value=${this.newModelProvider || ''} placeholder="Provider wählen…"
+            @ll-change=${(e) => this.onProviderSelected(e.detail)}></ll-select>
+          <ll-select label="Upstream-Modell (vom Provider)"
+            .options=${(this.remoteModels || []).map((id) => ({ value: id, label: id }))}
+            .value=${this.newModel?.upstreamModel || ''} placeholder=${this.remoteModelsLoading ? 'Modelle werden geladen…' : (this.newModelProvider ? 'Modell wählen…' : 'Zuerst Provider wählen')}
+            ?disabled=${!this.remoteModels || this.remoteModelsLoading}
+            @ll-change=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.detail })}></ll-select>
           <ll-input label="Öffentlicher Name (leer = kürzel/upstream)" @ll-input=${(e) => (this.newModel = { ...this.newModel, publicName: e.detail })}></ll-input>
           <ll-input label="Gruppen (Komma, leer = alle)" @ll-input=${(e) => (this.newModel = { ...this.newModel, groups: e.detail })}></ll-input>
           <ll-button type="primary" submit>Onboarden</ll-button>
         </form>
+        ${this.remoteModelsError ? html`<div class="error" style="margin-top:0.5rem">${this.remoteModelsError}</div>` : ''}
       </ll-card>
       <ll-card heading="Modelle">
         <ll-table
@@ -334,7 +332,7 @@ class AdminApp extends LitElement {
   renderPrices() {
     return html`
       <ll-card heading="Preis setzen (pro 1M Tokens)">
-        <form class="inline" @submit=${this.setPrice}>
+        <form class="grid" @submit=${this.setPrice}>
           <ll-input label="Modell" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, model: e.detail })}></ll-input>
           <ll-input label="Prompt / 1M" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, promptPer1m: e.detail })}></ll-input>
           <ll-input label="Completion / 1M" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, completionPer1m: e.detail })}></ll-input>

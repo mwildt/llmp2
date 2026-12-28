@@ -167,10 +167,11 @@ class DeveloperApp extends LitElement {
                 @ll-input=${(e) => (this.selectedKey = e.detail)}></ll-input>
             </div>
             <div class="row">
-              <label class="muted">Modell</label>
-              <select @change=${(e) => (this.testModel = e.target.value)}>
-                ${(this.models || []).map((m) => html`<option value=${m} ?selected=${m === this.testModel}>${m}</option>`)}
-              </select>
+              <ll-select label="Modell"
+                .options=${(this.models || []).map((m) => ({ value: m, label: m }))}
+                .value=${this.testModel || ''} placeholder=${this.selectedKey ? 'Modell wählen…' : 'Zuerst API-Key eingeben'}
+                ?disabled=${!(this.models || []).length}
+                @ll-change=${(e) => (this.testModel = e.detail)}></ll-select>
               <ll-button @ll-click=${() => this.refreshModels()}>Modelle laden</ll-button>
             </div>
             <ll-input label="Prompt" value=${this.testPrompt || ''}
