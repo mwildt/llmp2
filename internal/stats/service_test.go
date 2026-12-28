@@ -29,11 +29,11 @@ func TestAggregation(t *testing.T) {
 	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k2", UserID: "u2", Model: "m1", PromptTokens: 1, TotalTokens: 2, LatencyMS: 50, Status: 200, Timestamp: ts})
 
 	deadline := time.Now().Add(5 * time.Second)
-	for len(svc.Aggregates("", time.Time{})) < 2 && time.Now().Before(deadline) {
+	for len(svc.Aggregates("", time.Time{}, "day")) < 2 && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 
-	all := svc.Aggregates("", time.Time{})
+	all := svc.Aggregates("", time.Time{}, "day")
 	if len(all) != 2 {
 		t.Fatalf("aggregates = %d, want 2 (m1/k1, m1/k2)", len(all))
 	}
@@ -48,7 +48,7 @@ func TestAggregation(t *testing.T) {
 		}
 	}
 
-	own := svc.Aggregates("u2", time.Time{})
+	own := svc.Aggregates("u2", time.Time{}, "day")
 	if len(own) != 1 || own[0].KeyID != "k2" {
 		t.Fatalf("user filter = %+v", own)
 	}
@@ -68,5 +68,40 @@ func TestBusEvents(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("event not delivered")
+	}
+}
+
+func TestBucketAggregation(t *testing.T) {
+	bus := events.NewMemoryBus()
+	svc := NewService(bus)
+	defer svc.Close()
+
+	base := time.Date(2026, 1, 5, 10, 30, 0, 0, time.UTC) // Monday
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m1", TotalTokens: 5, LatencyMS: 100, Status: 200, Timestamp: base})
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "m1", TotalTokens: 5, LatencyMS: 300, Status: 200, Timestamp: base.Add(2 * time.Hour)})
+
+	waitFor := func(bucket string) []Aggregate {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			agg := svc.Aggregates("", time.Time{}, bucket)
+			if len(agg) > 0 || time.Now().After(deadline) {
+				return agg
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	if agg := waitFor("hour"); len(agg) != 2 {
+		t.Fatalf("hour buckets = %d, want 2", len(agg))
+	}
+	if agg := waitFor("day"); len(agg) != 1 || agg[0].Requests != 2 || agg[0].TotalTokens != 10 || agg[0].AvgLatencyMS != 200 {
+		t.Fatalf("day bucket = %+v", agg)
+	}
+	if agg := waitFor("week"); len(agg) != 1 || agg[0].Bucket.Weekday() != time.Monday {
+		t.Fatalf("week bucket = %+v", agg)
+	}
+	// month bucket truncates to the 1st
+	if agg := waitFor("month"); len(agg) != 1 || agg[0].Bucket.Day() != 1 {
+		t.Fatalf("month bucket = %+v", agg)
 	}
 }

@@ -4,6 +4,7 @@ package stats
 
 import (
 	"encoding/json"
+	"sort"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type Service struct {
 }
 
 type aggKey struct {
-	day   string
+	hour  string
 	model string
 	keyID string
 }
@@ -107,12 +108,12 @@ func (s *Service) store(batch []Record) {
 	defer s.mu.Unlock()
 	s.records = append(s.records, batch...)
 	for _, r := range batch {
-		k := aggKey{day: r.Timestamp.UTC().Format("2006-01-02"), model: r.Model, keyID: r.KeyID}
+		k := aggKey{hour: r.Timestamp.UTC().Format("2006-01-02T15"), model: r.Model, keyID: r.KeyID}
 		a := s.aggregates[k]
 		a.Model = r.Model
 		a.KeyID = r.KeyID
 		a.UserID = r.UserID
-		a.Bucket, _ = time.Parse("2006-01-02", k.day)
+		a.Bucket, _ = time.Parse("2006-01-02T15", k.hour)
 		a.Requests++
 		a.PromptTokens += r.PromptTokens
 		a.TotalTokens += r.TotalTokens
@@ -129,11 +130,11 @@ func (s *Service) Close() {
 	close(s.done)
 }
 
-// Aggregates returns rollups, filtered by user id (empty = all).
-func (s *Service) Aggregates(userID string, since time.Time) []Aggregate {
+// Aggregates returns rollups merged into the requested bucket
+// (hour, day, week, month; default day), filtered by user id (empty = all).
+func (s *Service) Aggregates(userID string, since time.Time, bucket string) []Aggregate {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	var out []Aggregate
+	hourly := make([]Aggregate, 0, len(s.aggregates))
 	for _, a := range s.aggregates {
 		if userID != "" && a.UserID != userID {
 			continue
@@ -141,9 +142,60 @@ func (s *Service) Aggregates(userID string, since time.Time) []Aggregate {
 		if a.Bucket.Before(since) {
 			continue
 		}
-		out = append(out, a)
+		hourly = append(hourly, a)
 	}
+	s.mu.RUnlock()
+
+	type mergeKey struct {
+		bucket string
+		model  string
+		keyID  string
+	}
+	merged := map[mergeKey]Aggregate{}
+	for _, a := range hourly {
+		b := truncateBucket(a.Bucket, bucket)
+		k := mergeKey{bucket: b.Format(time.RFC3339), model: a.Model, keyID: a.KeyID}
+		m := merged[k]
+		m.Model = a.Model
+		m.KeyID = a.KeyID
+		m.UserID = a.UserID
+		m.Bucket = b
+		m.Requests += a.Requests
+		m.PromptTokens += a.PromptTokens
+		m.TotalTokens += a.TotalTokens
+		if m.Requests > 0 {
+			m.AvgLatencyMS = (m.AvgLatencyMS*(m.Requests-a.Requests) + a.AvgLatencyMS*a.Requests) / m.Requests
+		}
+		m.Errors += a.Errors
+		merged[k] = m
+	}
+	out := make([]Aggregate, 0, len(merged))
+	for _, m := range merged {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Bucket.Equal(out[j].Bucket) {
+			return out[i].Model < out[j].Model
+		}
+		return out[i].Bucket.Before(out[j].Bucket)
+	})
 	return out
+}
+
+func truncateBucket(t time.Time, bucket string) time.Time {
+	t = t.UTC()
+	switch bucket {
+	case "hour":
+		return t.Truncate(time.Hour)
+	case "week":
+		wd := (int(t.Weekday()) + 6) % 7 // Monday = 0
+		day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+		return day.AddDate(0, 0, -wd)
+	case "month":
+		return time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC)
+	default: // day
+		return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
+	}
 }
 
 // Records returns raw records, filtered by user id (empty = all).

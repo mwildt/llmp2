@@ -384,7 +384,8 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, u auth.User
 			since = parsed
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"aggregates": s.stats.Aggregates(userFilter, since)})
+	bucket := r.URL.Query().Get("bucket")
+	writeJSON(w, http.StatusOK, map[string]any{"aggregates": s.stats.Aggregates(userFilter, since, bucket)})
 }
 
 // --- proxy endpoints ---
