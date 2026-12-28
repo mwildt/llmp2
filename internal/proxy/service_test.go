@@ -1,0 +1,120 @@
+package proxy
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mwildt/llmp2/internal/auth"
+	"github.com/mwildt/llmp2/internal/core/events"
+)
+
+func newTestStack(upstream *httptest.Server, models []string) (*auth.Service, *Service, *auth.User) {
+	bus := events.NewMemoryBus()
+	authSvc := auth.NewService(auth.NewMemoryStore())
+	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
+	_, u, _ := authSvc.Authenticate("admin@x", "pw")
+	p := NewService(authSvc, bus, upstream.URL, "up-key", models)
+	return authSvc, p, &u
+}
+
+func TestForwardNonStreamed(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Authorization"); got != "Bearer up-key" {
+			t.Errorf("upstream auth = %q", got)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "x", "choices": []any{}, "usage": map[string]any{"prompt_tokens": 5, "total_tokens": 9},
+		})
+	}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1"})
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+
+	body, _ := json.Marshal(map[string]any{"model": "m1", "stream": false})
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, err := p.KeyFromRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	p.Forward(w, req, ctx, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"total_tokens":9`) {
+		t.Fatalf("body not passed through: %s", w.Body.String())
+	}
+}
+
+func TestForwardSSE(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1"})
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	body, _ := json.Marshal(map[string]any{"model": "m1", "stream": true})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, err := p.KeyFromRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	p.Forward(w, req, ctx, body)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "data: [DONE]") {
+		t.Fatalf("SSE not streamed through: %q", w.Body.String())
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("content type = %q", ct)
+	}
+}
+
+func TestForwardModelNotAllowed(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		t.Fatal("upstream must not be called")
+	}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1"})
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", []string{"m1"}, nil)
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, _ := p.KeyFromRequest(req)
+	body, _ := json.Marshal(map[string]any{"model": "m2"})
+	w := httptest.NewRecorder()
+	p.Forward(w, req, ctx, body)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status = %d", w.Code)
+	}
+}
+
+func TestModelsFilteredByKey(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer up.Close()
+	_, p, u := newTestStack(up, []string{"m1", "m2"})
+
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", []string{"m2"}, nil)
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, _ := p.KeyFromRequest(req)
+	models := p.Models(ctx)
+	if len(models) != 1 || models[0] != "m2" {
+		t.Fatalf("models = %v", models)
+	}
+	_ = time.Now()
+}
