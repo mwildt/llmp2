@@ -24,7 +24,9 @@ func newTestServer(t *testing.T) (*httptest.Server, *bytes.Buffer) {
 	}
 	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	t.Cleanup(up.Close)
-	proxySvc := proxy.NewService(authSvc, bus, up.URL, "", []string{"m1"})
+	cfg := proxy.NewMemoryConfig()
+	_, _ = cfg.Add(proxy.UpstreamInput{Name: "test", BaseURL: up.URL, Models: []string{"m1"}, APIKey: strPtr("")})
+	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus)
 	t.Cleanup(statsSvc.Close)
 	ts := httptest.NewServer(New(authSvc, proxySvc, statsSvc))
@@ -128,3 +130,5 @@ func TestHealthAndSPA(t *testing.T) {
 		t.Fatalf("spa = %d", resp.StatusCode)
 	}
 }
+
+func strPtr(s string) *string { return &s }

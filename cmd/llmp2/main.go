@@ -27,7 +27,15 @@ func main() {
 		log.Fatalf("bootstrap admin: %v", err)
 	}
 
-	proxySvc := proxy.NewService(authSvc, bus, cfg.UpstreamBaseURL, cfg.UpstreamAPIKey, cfg.UpstreamModels)
+	proxyCfg, err := proxy.OpenConfigStore(cfg.DataDir)
+	if err != nil {
+		log.Fatalf("proxy config store: %v", err)
+	}
+	defer proxyCfg.Close()
+	if _, err := proxyCfg.Seed("env-default", cfg.UpstreamBaseURL, cfg.UpstreamAPIKey, cfg.UpstreamModels); err != nil {
+		log.Fatalf("seed upstream: %v", err)
+	}
+	proxySvc := proxy.NewService(authSvc, bus, proxyCfg)
 	statsSvc := stats.NewService(bus)
 	defer statsSvc.Close()
 

@@ -51,6 +51,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/users/{id}/authorities", s.requireAdmin(s.handleAdminSetAuthorities))
 	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAdmin(s.handleAdminDeleteUser))
 
+	s.mux.HandleFunc("GET /api/admin/upstreams", s.requireAdmin(s.handleListUpstreams))
+	s.mux.HandleFunc("POST /api/admin/upstreams", s.requireAdmin(s.handleCreateUpstream))
+	s.mux.HandleFunc("PUT /api/admin/upstreams/{id}", s.requireAdmin(s.handleUpdateUpstream))
+	s.mux.HandleFunc("DELETE /api/admin/upstreams/{id}", s.requireAdmin(s.handleDeleteUpstream))
+
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("/", s.handleSPA)
@@ -268,6 +273,48 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, a
 	}
 	if err := s.auth.DeleteUser(id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- upstream management (admin) ---
+
+func (s *Server) handleListUpstreams(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.proxy.Config().List())
+}
+
+func (s *Server) handleCreateUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	var in proxy.UpstreamInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Name == "" || in.BaseURL == "" || len(in.Models) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name, base_url and models required"})
+		return
+	}
+	u, err := s.proxy.Config().Add(in)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, u)
+}
+
+func (s *Server) handleUpdateUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	var in proxy.UpstreamInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	u, err := s.proxy.Config().Update(r.PathValue("id"), in)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
+}
+
+func (s *Server) handleDeleteUpstream(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	if err := s.proxy.Config().Delete(r.PathValue("id")); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

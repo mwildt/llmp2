@@ -18,9 +18,13 @@ func newTestStack(upstream *httptest.Server, models []string) (*auth.Service, *S
 	authSvc := auth.NewService(auth.NewMemoryStore())
 	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
 	_, u, _ := authSvc.Authenticate("admin@x", "pw")
-	p := NewService(authSvc, bus, upstream.URL, "up-key", models)
+	cfg := NewMemoryConfig()
+	_, _ = cfg.Add(UpstreamInput{Name: "test", BaseURL: upstream.URL, Models: models, APIKey: strPtr("up-key")})
+	p := NewService(authSvc, bus, cfg)
 	return authSvc, p, &u
 }
+
+func strPtr(s string) *string { return &s }
 
 func TestForwardNonStreamed(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

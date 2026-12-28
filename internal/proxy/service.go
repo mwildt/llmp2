@@ -35,12 +35,10 @@ const UsageEventName = "usage.requested"
 
 // Service is the chat-proxy module.
 type Service struct {
-	auth     *auth.Service
-	bus      events.Bus
-	client   *http.Client
-	baseURL  string
-	apiKey   string
-	models   []string
+	auth   *auth.Service
+	bus    events.Bus
+	client *http.Client
+	config *ConfigService
 	sessions sessionChecker
 }
 
@@ -48,30 +46,31 @@ type sessionChecker interface {
 	SessionUser(token string) (auth.Session, auth.User, error)
 }
 
-// NewService builds a chat-proxy service with a single upstream (MVP).
-func NewService(a *auth.Service, bus events.Bus, baseURL, apiKey string, models []string) *Service {
+// NewService builds a chat-proxy service over the given upstream config.
+func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 	s := &Service{
-		auth:    a,
-		bus:     bus,
-		client:  &http.Client{Timeout: 5 * time.Minute},
-		baseURL: strings.TrimSuffix(baseURL, "/"),
-		apiKey:  apiKey,
-		models:  models,
+		auth:   a,
+		bus:    bus,
+		client: &http.Client{Timeout: 5 * time.Minute},
+		config: cfg,
 	}
 	// Capability registry: tell auth which models exist and who may use them.
 	a.SetModelCatalog(func(u auth.User) []string {
 		if !auth.HasAuthority(u.Authorities, "model", "use") && !auth.HasAuthority(u.Authorities, "model", "*") {
 			return nil
 		}
-		return s.models
+		return cfg.Models()
 	})
 	return s
 }
 
+// Config exposes the upstream configuration (admin).
+func (s *Service) Config() *ConfigService { return s.config }
+
 // Models returns the models available for a key context.
 func (s *Service) Models(ctx auth.KeyContext) []string {
 	var out []string
-	for _, m := range s.models {
+	for _, m := range s.config.Models() {
 		if s.auth.CanUseModel(ctx, m) {
 			out = append(out, m)
 		}
@@ -95,9 +94,14 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 		writeError(w, http.StatusForbidden, "invalid_request_error", "model "+req.Model+" not allowed for this key")
 		return
 	}
+	candidates := s.config.Candidates(req.Model)
+	if len(candidates) == 0 {
+		writeError(w, http.StatusNotFound, "invalid_request_error", "no upstream configured for model "+req.Model)
+		return
+	}
 
 	start := time.Now()
-	up, err := s.upstream(r.Context(), body)
+	up, err := s.upstream(r.Context(), candidates[0], body)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
 		s.emit(ctx, req.Model, req.Stream, start, http.StatusBadGateway)
@@ -129,14 +133,14 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 	s.emitWithUsage(ctx, req.Model, req.Stream, usage, start, up.StatusCode)
 }
 
-func (s *Service) upstream(ctx context.Context, body []byte) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.baseURL+"/chat/completions", bytes.NewReader(body))
+func (s *Service) upstream(ctx context.Context, u Upstream, body []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(u.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if s.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+s.apiKey)
+	if key := s.config.Secret(u.ID); key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	return s.client.Do(req)
 }
