@@ -1,0 +1,269 @@
+// Package httpapi wires the HTTP surface: SPA hosting with sessions, the
+// developer/admin JSON API and the OpenAI-compatible proxy endpoints.
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/mwildt/llmp2/internal/auth"
+	"github.com/mwildt/llmp2/internal/proxy"
+	"github.com/mwildt/llmp2/internal/stats"
+)
+
+const sessionCookie = "llmp2_session"
+
+// Server holds the wired modules.
+type Server struct {
+	auth   *auth.Service
+	proxy  *proxy.Service
+	stats  *stats.Service
+	mux    *http.ServeMux
+}
+
+// New builds the server and registers all routes.
+func New(a *auth.Service, p *proxy.Service, st *stats.Service) *Server {
+	s := &Server{auth: a, proxy: p, stats: st, mux: http.NewServeMux()}
+	s.routes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.mux.ServeHTTP(w, r) }
+
+func (s *Server) routes() {
+	s.mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	s.mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	s.mux.HandleFunc("POST /api/login", s.handleLogin)
+	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
+	s.mux.HandleFunc("GET /api/me", s.handleMe)
+
+	s.mux.HandleFunc("GET /api/keys", s.requireSession(s.handleListKeys))
+	s.mux.HandleFunc("POST /api/keys", s.requireSession(s.handleCreateKey))
+	s.mux.HandleFunc("DELETE /api/keys/{id}", s.requireSession(s.handleRevokeKey))
+
+	s.mux.HandleFunc("GET /api/stats", s.requireSession(s.handleStats))
+
+	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
+	s.mux.HandleFunc("GET /v1/models", s.handleModels)
+	s.mux.HandleFunc("/", s.handleSPA)
+}
+
+// --- sessions ---
+
+func (s *Server) session(r *http.Request) (auth.Session, auth.User, bool) {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil {
+		return auth.Session{}, auth.User{}, false
+	}
+	sess, u, err := s.auth.SessionUser(c.Value)
+	if err != nil {
+		return auth.Session{}, auth.User{}, false
+	}
+	return sess, u, true
+}
+
+func (s *Server) requireSession(fn func(w http.ResponseWriter, r *http.Request, u auth.User)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, u, ok := s.session(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		fn(w, r, u)
+	}
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Email == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email and password required"})
+		return
+	}
+	sess, u, err := s.auth.Authenticate(req.Email, req.Password)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    sess.Token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Expires:  sess.ExpiresAt,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "email": u.Email, "authorities": u.Authorities})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookie); err == nil {
+		s.auth.Logout(c.Value)
+	}
+	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
+	s.requireSession(func(w http.ResponseWriter, _ *http.Request, u auth.User) {
+		writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "email": u.Email, "authorities": u.Authorities})
+	})(w, r)
+}
+
+// --- api keys (developer) ---
+
+func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, u auth.User) {
+	keys := s.auth.ListKeysForOwner(u.ID)
+	if auth.HasAuthority(u.Authorities, "admin", "*") || auth.HasAuthority(u.Authorities, "stats", "all") {
+		keys = s.auth.ListAllKeys()
+	}
+	type keyView struct {
+		ID             string     `json:"id"`
+		Name           string     `json:"name"`
+		Prefix         string     `json:"prefix"`
+		ModelWhitelist []string   `json:"model_whitelist"`
+		ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+		Revoked        bool       `json:"revoked"`
+		CreatedAt      time.Time  `json:"created_at"`
+	}
+	out := make([]keyView, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, keyView{
+			ID: k.ID, Name: k.Name, Prefix: k.Prefix,
+			ModelWhitelist: k.ModelWhitelist, ExpiresAt: k.ExpiresAt,
+			Revoked: k.Revoked, CreatedAt: k.CreatedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, u auth.User) {
+	var req struct {
+		Name    string    `json:"name"`
+		Models  []string  `json:"models"`
+		Expires *time.Time `json:"expires_at"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
+		return
+	}
+	k, plaintext, err := s.auth.CreateAPIKey(u, req.Name, req.Models, req.Expires)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id": k.ID, "name": k.Name, "prefix": k.Prefix,
+		"model_whitelist": k.ModelWhitelist, "key": plaintext,
+	})
+}
+
+func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request, u auth.User) {
+	id := r.PathValue("id")
+	if !auth.HasAuthority(u.Authorities, "admin", "*") {
+		owned := false
+		for _, kk := range s.auth.ListKeysForOwner(u.ID) {
+			if kk.ID == id {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "not your key"})
+			return
+		}
+	}
+	if err := s.auth.RevokeKey(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- stats ---
+
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, u auth.User) {
+	userFilter := u.ID
+	if auth.HasAuthority(u.Authorities, "stats", "all") {
+		userFilter = ""
+	}
+	since := time.Now().UTC().AddDate(0, 0, -7)
+	if d := r.URL.Query().Get("since"); d != "" {
+		if parsed, err := time.Parse(time.RFC3339, d); err == nil {
+			since = parsed
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"aggregates": s.stats.Aggregates(userFilter, since)})
+}
+
+// --- proxy endpoints ---
+
+func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
+	ctx, err := s.proxy.KeyFromRequest(r)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid api key"})
+		return
+	}
+	var body []byte
+	if r.ContentLength >= 0 && r.ContentLength < 8<<20 {
+		body = make([]byte, r.ContentLength)
+		if _, err := r.Body.Read(body); err != nil && err.Error() != "EOF" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+			return
+		}
+	} else {
+		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "body too large"})
+		return
+	}
+	s.proxy.Forward(w, r, ctx, body)
+}
+
+func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
+	ctx, err := s.proxy.KeyFromRequest(r)
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid api key"})
+		return
+	}
+	type model struct {
+		ID     string `json:"id"`
+		Object string `json:"object"`
+	}
+	data := make([]model, 0)
+	for _, m := range s.proxy.Models(ctx) {
+		data = append(data, model{ID: m, Object: "model"})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// --- SPA hosting (placeholder pages until the Lit apps are built) ---
+
+func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
+	switch strings.TrimSuffix(r.URL.Path, "/") {
+	case "", "/developer", "/admin", "/usage":
+		_, u, ok := s.session(r)
+		var nav string
+		if ok {
+			nav = `<nav><a href="/">Login</a> · <a href="/developer">Developer</a> · <a href="/admin">Admin</a> · <a href="/usage">Usage</a></nav>`
+			if !auth.HasAuthority(u.Authorities, "admin", "*") {
+				nav = `<nav><a href="/">Login</a> · <a href="/developer">Developer</a> · <a href="/usage">Usage</a></nav>`
+			}
+		} else {
+			nav = `<nav><a href="/">Login</a></nav>`
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<!doctype html><html><head><title>llmp2</title></head><body><h1>llmp2</h1>" + nav + "<p>SPA placeholder – Lit apps kommen in einem späteren Schritt.</p></body></html>"))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

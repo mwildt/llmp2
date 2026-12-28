@@ -165,9 +165,18 @@ Umgebung/Konfig-Dateien verwalten, damit keine Secrets im Code liegen.
 Als Betreiber möchte ich `/healthz` und `/readyz` Endpunkte, damit der Service
 orchestrierbar ist.
 
-### OPS-3: Persistenz
-Als Betreiber möchte ich pro Modul einen konfigurierbaren Store (default: SQLite/Postgres),
-damit ich ohne Infrastruktur starten und später skalieren kann.
+### OPS-3: Persistenz (Event Sourcing)
+Als Betreiber möchte ich, dass jedes Modul seine Zustandsänderungen als Domain-Events
+in einem eigenen Event-Store (initial SQLite) speichert (Aggregate + Event-Typen,
+Append-only, Replay/Snapshots, Projektionen für Lese-Pfade),
+damit die Historie nachvollziehbar und der Store später austauschbar ist.
+
+### OPS-5: Tatsächliche Löschung sensitiver Daten
+Als Betroffener/Admin möchte ich, dass Passwörter, Session-Tokens und API-Key-Hashes
+beim Löschen physisch aus den State-Tabellen entfernt werden und personenbezogene
+Felder in Events anonymisiert werden, damit DSGVO-Anforderungen erfüllt sind.
+- Akzeptanz: Geheimnisse erscheinen nie in Event-Payloads; `UserDeleted` pseudonymisiert
+  die betroffenen Events; Sessions/Keys werden aus den Lookup-Tabellen gelöscht.
 
 ### OPS-4: Audit-Trail
 Als Admin möchte ich sicherheitsrelevante Events (Login, Key-Erstellung/Revocation,

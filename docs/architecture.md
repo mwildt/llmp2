@@ -54,6 +54,56 @@ flowchart LR
 - **Modulgrenze = Store-Grenze:** `authentication` kennt keine Proxy-Tabellen und
   umgekehrt. Änderungen werden über Events oder Service-Interfaces propagiert.
 
+## Persistenz: Event Sourcing
+
+Alle Module speichern ihren Zustand als **Event Sourcing**: Jede Zustandsänderung ist
+ein unveränderliches Domain-Event, das append-only im Event-Store des Moduls abgelegt
+wird; Aggregate werden aus der Ereignisfolge (ggf. mit Snapshots) rekonstruiert.
+
+- **Ein Event-Store pro Modul**, initial auf **SQLite** (Datei pro Modul, z.B.
+  `data/auth.db`, `data/stats.db`); das Interface bleibt austauschbar
+  (Postgres/Clickhouse später möglich). Basisschema:
+  `events(id, aggregate_type, aggregate_id, event_type, version, payload, occurred_at)`
+  mit eindeutigem `(aggregate_id, version)`.
+- **Aggregate & Event-Typen** (Beispiele):
+  - `authentication`: Aggregate `user` (Events `UserCreated`, `AuthoritiesChanged`,
+    `UserDeleted`), Aggregate `api_key` (`ApiKeyCreated`, `ApiKeyRevoked`), Aggregate
+    `session` (`SessionStarted`, `SessionEnded`).
+  - `chat-proxy`: Aggregate `upstream` (`UpstreamAdded`, `UpstreamDisabled`), Aggregate
+    `virtual_group` (`GroupCreated`, `MembersChanged`, `StrategyChanged`).
+  - `usage-stats`: consume-only; Usage-Events werden als Fakten übernommen und zu
+    Rollups verdichtet (Rohdaten mit Retention).
+- **Projektionen:** Für Lese-Pfade (Key-Lookup, Rollups, Listen) werden Projektionen
+  (normale Tabellen) aus Events aufgebaut; sie sind wegwerfbar und bei Bedarf aus dem
+  Event-Store neu aufbaubar.
+- **Versionierung/Snapshots:** Aggregate rechnen Events in `version`-Ordnung; ab einer
+  Schwelle werden Snapshots geschrieben. Domain-Events erhalten eine Schema-Version,
+  damit alte Events nach Upgrades weiter replaybar bleiben.
+
+### Löschbarkeit sensitiver Daten (nicht verhandelbar)
+
+Append-only-Streams und DSGVO/„Recht auf Vergessen" widersprechen sich – daher
+gelten harte Regeln:
+
+1. **Geheimnisse niemals in den Event-Stream:** Passwort-Hashes, Session-Tokens und
+   API-Key-Hashes dürfen nicht als Event-Payload persistiert werden. Sie liegen in
+   separaten, **mutable State-Tabellen** des Auth-Moduls (`credentials`,
+   `sessions`, `key_lookup`), auf denen `DELETE` physisch ausgeführt wird.
+   Session-Ende und Key-Revocation sind Events (für Audit/Stats), die Datensätze
+   selbst werden aber in der State-Tabelle gelöscht.
+2. **Anonymisierung statt Löschung im Stream:** Enthält ein Event personenbezogene
+   Daten (z.B. E-Mail, Name), wird beim Löschen eines Users (`UserDeleted`) der
+   Stream nicht entfernt, sondern die Events werden **anonymisiert**: personenbezogene
+   Felder werden durch Platzhalter ersetzt (`redacted@gdpr.local`), IDs bleiben als
+   Pseudonyme erhalten, damit Statistik und Audit intakt bleiben. Alternative
+   Erweiterung: Crypto-Shredding (personenbezogene Felder verschlüsselt, Key beim
+   Löschen vernichten).
+3. **Usage-Daten pseudonym:** Usage-Events referenzieren User nur per pseudonymer ID;
+   bei User-Löschung werden die Mappings mitgelöscht und nur Aggregate ohne Klartext
+   behalten.
+4. **Retentions-Regeln** je Event-Typ (z.B. Sessions-Metadaten 90 Tage, Usage-Rohdaten
+   30 Tage, danach nur Rollups).
+
 ## Modul authentication
 
 Zuständig für: User, Rollen, Authorities, API-Keys, Sessions.
@@ -142,8 +192,8 @@ flowchart TD
 
 ## MVP-Reihenfolge
 
-1. Core: Konfiguration, Service-Registry, Event-Bus-Interface (In-Memory), Store-Abstraktion
-2. Auth: local-db, User/Rollen, Session, API-Keys (Hashing)
+1. Core: Konfiguration, Service-Registry, Event-Bus-Interface (In-Memory), Event-Store-Basis (SQLite: Schemata, Append, Replay, Projektionen, Lösch-/Anonymisierungs-Regeln)
+2. Auth: local-db auf Event-Store + separate State-Tabellen für Credentials/Sessions/Key-Lookup, User/Rollen, Session, API-Keys (Hashing)
 3. Chat-Proxy: 1 Upstream (OpenAI), SSE-Streaming, Key-Check, Usage-Events
 4. Usage-Stats: Batch-Writer + erste Rollups
 5. SPAs: Login → Developer → Admin → Monitoring

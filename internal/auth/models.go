@@ -1,0 +1,82 @@
+// Package auth implements the authentication module: users, roles,
+// authorities, API keys and sessions.
+package auth
+
+import (
+	"strings"
+	"time"
+)
+
+// User is a local-db identity.
+type User struct {
+	ID           string    `json:"id"`
+	Email        string    `json:"email"`
+	PasswordHash []byte    `json:"-"`
+	Authorities  []string  `json:"authorities"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// APIKey is a chat-proxy credential. Only the hash is stored; the plaintext
+// key is returned exactly once at creation time.
+type APIKey struct {
+	ID              string     `json:"id"`
+	OwnerID         string     `json:"owner_id"`
+	Name            string     `json:"name"`
+	Prefix          string     `json:"prefix"`
+	Hash            string     `json:"-"`
+	ModelWhitelist  []string   `json:"model_whitelist"`
+	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
+	Revoked         bool       `json:"revoked"`
+	CreatedAt       time.Time  `json:"created_at"`
+}
+
+// KeyContext is the resolved view of an API key used by the chat-proxy for
+// synchronous authorization checks.
+type KeyContext struct {
+	Key           APIKey
+	Owner         User
+	AllowedModels []string
+}
+
+// Session is an authenticated browser session for the SPAs.
+type Session struct {
+	Token      string    `json:"-"`
+	UserID     string    `json:"user_id"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+// Roles are named authority sets; the module ships two builtin roles.
+var BuiltinRoles = map[string][]string{
+	"admin": {"admin:*", "model:*", "stats:all", "key:manage", "user:manage"},
+	"user":  {"model:use", "key:manage", "stats:own"},
+}
+
+// HasAuthority reports whether the given authorities grant the resource/action
+// pair, with `*` wildcards supported per segment (e.g. "model:*", "admin:*").
+func HasAuthority(authorities []string, resource, action string) bool {
+	want := resource + ":" + action
+	for _, a := range authorities {
+		if matchPattern(a, want) {
+			return true
+		}
+	}
+	return false
+}
+
+func matchPattern(pattern, want string) bool {
+	if pattern == want {
+		return true
+	}
+	pp := strings.Split(pattern, ":")
+	wp := strings.Split(want, ":")
+	if len(pp) != len(wp) {
+		return false
+	}
+	for i := range pp {
+		if pp[i] != "*" && pp[i] != wp[i] {
+			return false
+		}
+	}
+	return true
+}
