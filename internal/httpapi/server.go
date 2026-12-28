@@ -142,6 +142,8 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, u auth.U
 		Name           string     `json:"name"`
 		Prefix         string     `json:"prefix"`
 		ModelWhitelist []string   `json:"model_whitelist"`
+		RPM            int        `json:"rpm"`
+		TPM            int        `json:"tpm"`
 		ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 		Revoked        bool       `json:"revoked"`
 		CreatedAt      time.Time  `json:"created_at"`
@@ -150,8 +152,8 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, u auth.U
 	for _, k := range keys {
 		out = append(out, keyView{
 			ID: k.ID, Name: k.Name, Prefix: k.Prefix,
-			ModelWhitelist: k.ModelWhitelist, ExpiresAt: k.ExpiresAt,
-			Revoked: k.Revoked, CreatedAt: k.CreatedAt,
+			ModelWhitelist: k.ModelWhitelist, RPM: k.RPM, TPM: k.TPM,
+			ExpiresAt: k.ExpiresAt, Revoked: k.Revoked, CreatedAt: k.CreatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -159,15 +161,17 @@ func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, u auth.U
 
 func (s *Server) handleCreateKey(w http.ResponseWriter, r *http.Request, u auth.User) {
 	var req struct {
-		Name    string    `json:"name"`
-		Models  []string  `json:"models"`
+		Name    string     `json:"name"`
+		Models  []string   `json:"models"`
+		RPM     int        `json:"rpm"`
+		TPM     int        `json:"tpm"`
 		Expires *time.Time `json:"expires_at"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
 		return
 	}
-	k, plaintext, err := s.auth.CreateAPIKey(u, req.Name, req.Models, req.Expires)
+	k, plaintext, err := s.auth.CreateAPIKey(u, req.Name, req.Models, req.RPM, req.TPM, req.Expires)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

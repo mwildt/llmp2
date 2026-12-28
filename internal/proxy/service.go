@@ -35,10 +35,11 @@ const UsageEventName = "usage.requested"
 
 // Service is the chat-proxy module.
 type Service struct {
-	auth   *auth.Service
-	bus    events.Bus
-	client *http.Client
-	config *ConfigService
+	auth    *auth.Service
+	bus     events.Bus
+	client  *http.Client
+	config  *ConfigService
+	limiter *throttle
 	sessions sessionChecker
 }
 
@@ -49,10 +50,11 @@ type sessionChecker interface {
 // NewService builds a chat-proxy service over the given upstream config.
 func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 	s := &Service{
-		auth:   a,
-		bus:    bus,
-		client: &http.Client{Timeout: 5 * time.Minute},
-		config: cfg,
+		auth:    a,
+		bus:     bus,
+		client:  &http.Client{Timeout: 5 * time.Minute},
+		config:  cfg,
+		limiter: newThrottle(),
 	}
 	// Capability registry: tell auth which models exist and who may use them.
 	a.SetModelCatalog(func(u auth.User) []string {
@@ -94,6 +96,15 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 		writeError(w, http.StatusForbidden, "invalid_request_error", "model "+req.Model+" not allowed for this key")
 		return
 	}
+	if !s.limiter.allowRequest("key:"+ctx.Key.ID, ctx.Key.RPM) {
+		writeThrottled(w, "key rate limit exceeded (rpm="+itoa(ctx.Key.RPM)+")")
+		return
+	}
+	if ctx.Key.TPM > 0 && s.limiter.tokensUsed("key:"+ctx.Key.ID) >= int64(ctx.Key.TPM) {
+		writeThrottled(w, "key token limit exceeded (tpm="+itoa(ctx.Key.TPM)+")")
+		return
+	}
+
 	candidates := s.config.Candidates(req.Model)
 	if len(candidates) == 0 {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "no upstream configured for model "+req.Model)
@@ -131,7 +142,24 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 			break
 		}
 	}
+	s.limiter.recordTokens("key:"+ctx.Key.ID, totalTokensOf(usage))
 	s.emitWithUsage(ctx, req.Model, req.Stream, usage, start, up.StatusCode)
+}
+
+func itoa(n int) string {
+	return fmt.Sprintf("%d", n)
+}
+
+func totalTokensOf(u usagePayload) int64 {
+	if u.Usage == nil {
+		return 0
+	}
+	return u.Usage.TotalTokens
+}
+
+func writeThrottled(w http.ResponseWriter, msg string) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, http.StatusTooManyRequests, "rate_limit_error", msg)
 }
 
 // dispatch tries the candidates in order and fails over on retryable upstream
@@ -140,6 +168,9 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 func (s *Service) dispatch(ctx context.Context, candidates []Upstream, body []byte) (*http.Response, Upstream, error) {
 	var lastErr error
 	for i, u := range candidates {
+		if !s.limiter.allowRequest("ups:"+u.ID, u.RPM) && i < len(candidates)-1 {
+			continue
+		}
 		resp, err := s.upstream(ctx, u, body)
 		if err != nil {
 			lastErr = err

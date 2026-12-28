@@ -20,7 +20,7 @@ func TestSqliteStoreLifecycle(t *testing.T) {
 	}
 	svc.SetModelCatalog(func(User) []string { return []string{"m1", "m2"} })
 
-	k, plaintext, err := svc.CreateAPIKey(u, "k", []string{"m1"}, nil)
+	k, plaintext, err := svc.CreateAPIKey(u, "k", []string{"m1"}, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestSqliteStoreGDPRDeletion(t *testing.T) {
 	}
 	svc.SetModelCatalog(func(User) []string { return []string{"m1"} })
 	_, victimUser, _ := svc.Authenticate("max@x.de", "pw2")
-	_, plaintext, err := svc.CreateAPIKey(victimUser, "vk", nil, nil)
+	_, plaintext, err := svc.CreateAPIKey(victimUser, "vk", nil, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS keys_projection (
 	name       TEXT NOT NULL,
 	prefix     TEXT NOT NULL,
 	whitelist  TEXT NOT NULL,
+	rpm        INTEGER NOT NULL DEFAULT 0,
+	tpm        INTEGER NOT NULL DEFAULT 0,
 	expires_at TIMESTAMP NULL,
 	revoked    INTEGER NOT NULL DEFAULT 0,
 	created_at TIMESTAMP NOT NULL
@@ -69,6 +71,8 @@ func OpenSqliteStore(dir string) (*SqliteStore, error) {
 		db.Close()
 		return nil, fmt.Errorf("auth: migrate: %w", err)
 	}
+	_, _ = db.Exec(`ALTER TABLE keys_projection ADD COLUMN rpm INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE keys_projection ADD COLUMN tpm INTEGER NOT NULL DEFAULT 0`)
 	ev, err := eventstore.OpenSqlite(filepath.Join(dir, "auth_events.db"))
 	if err != nil {
 		db.Close()
@@ -224,9 +228,9 @@ func (s *SqliteStore) SaveKey(k APIKey) error {
 			return err
 		}
 		defer tx.Rollback()
-		if _, err := tx.Exec(`INSERT INTO keys_projection (id, owner_id, name, prefix, whitelist, expires_at, revoked, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			k.ID, k.OwnerID, k.Name, k.Prefix, marshal(k.ModelWhitelist), nullTime(k.ExpiresAt), k.Revoked, k.CreatedAt); err != nil {
+		if _, err := tx.Exec(`INSERT INTO keys_projection (id, owner_id, name, prefix, whitelist, rpm, tpm, expires_at, revoked, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			k.ID, k.OwnerID, k.Name, k.Prefix, marshal(k.ModelWhitelist), k.RPM, k.TPM, nullTime(k.ExpiresAt), k.Revoked, k.CreatedAt); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT INTO key_lookup (key_hash, key_id) VALUES (?, ?)`, k.Hash, k.ID); err != nil {
@@ -266,7 +270,7 @@ func (s *SqliteStore) scanKey(scanner interface{ Scan(...any) error }) (APIKey, 
 	var whitelist []byte
 	var revoked int
 	var expires sql.NullTime
-	err := scanner.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Prefix, &whitelist, &expires, &revoked, &k.CreatedAt)
+	err := scanner.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Prefix, &whitelist, &k.RPM, &k.TPM, &expires, &revoked, &k.CreatedAt)
 	if err != nil {
 		return APIKey{}, false
 	}
@@ -280,7 +284,7 @@ func (s *SqliteStore) scanKey(scanner interface{ Scan(...any) error }) (APIKey, 
 }
 
 func (s *SqliteStore) GetKeyByHash(hash string) (APIKey, bool) {
-	k, ok := s.scanKey(s.db.QueryRow(`SELECT k.id, k.owner_id, k.name, k.prefix, k.whitelist, k.expires_at, k.revoked, k.created_at
+	k, ok := s.scanKey(s.db.QueryRow(`SELECT k.id, k.owner_id, k.name, k.prefix, k.whitelist, k.rpm, k.tpm, k.expires_at, k.revoked, k.created_at
 		FROM keys_projection k JOIN key_lookup l ON l.key_id = k.id WHERE l.key_hash = ?`, hash))
 	if !ok {
 		return APIKey{}, false
@@ -290,12 +294,12 @@ func (s *SqliteStore) GetKeyByHash(hash string) (APIKey, bool) {
 }
 
 func (s *SqliteStore) GetKey(id string) (APIKey, bool) {
-	k, ok := s.scanKey(s.db.QueryRow(`SELECT id, owner_id, name, prefix, whitelist, expires_at, revoked, created_at
+	k, ok := s.scanKey(s.db.QueryRow(`SELECT id, owner_id, name, prefix, whitelist, rpm, tpm, expires_at, revoked, created_at
 		FROM keys_projection WHERE id = ?`, id))
 	return k, ok
 }
 
-const keySelect = `SELECT id, owner_id, name, prefix, whitelist, expires_at, revoked, created_at FROM keys_projection`
+const keySelect = `SELECT id, owner_id, name, prefix, whitelist, rpm, tpm, expires_at, revoked, created_at FROM keys_projection`
 
 func (s *SqliteStore) listKeys(where string, args ...any) []APIKey {
 	rows, err := s.db.Query(keySelect+` `+where+` ORDER BY created_at`, args...)

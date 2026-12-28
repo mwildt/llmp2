@@ -39,7 +39,7 @@ func TestKeyLifecycle(t *testing.T) {
 	svc.SetModelCatalog(func(u User) []string { return []string{"m1", "m2"} })
 
 	// empty whitelist -> all owner models
-	_, k1, err := svc.CreateAPIKey(admin, "key1", nil, nil)
+	_, k1, err := svc.CreateAPIKey(admin, "key1", nil, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestKeyLifecycle(t *testing.T) {
 	}
 
 	// subset whitelist
-	_, k2, err := svc.CreateAPIKey(admin, "key2", []string{"m1"}, nil)
+	_, k2, err := svc.CreateAPIKey(admin, "key2", []string{"m1"}, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,12 +65,12 @@ func TestKeyLifecycle(t *testing.T) {
 	}
 
 	// subset must be subset of owner models
-	if _, _, err := svc.CreateAPIKey(admin, "bad", []string{"mX"}, nil); err == nil {
+	if _, _, err := svc.CreateAPIKey(admin, "bad", []string{"mX"}, 0, 0, nil); err == nil {
 		t.Fatal("expected error for model outside owner scope")
 	}
 
 	// revoke invalidates immediately
-	k, _, err := svc.CreateAPIKey(admin, "key3", nil, nil)
+	k, _, err := svc.CreateAPIKey(admin, "key3", nil, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestCheckKeyRevocationByPlaintext(t *testing.T) {
 	_, u, _ := svc.Authenticate("a@x", "pw")
 	svc.SetModelCatalog(func(User) []string { return []string{"m1"} })
 
-	k, plaintext, err := svc.CreateAPIKey(u, "k", nil, nil)
+	k, plaintext, err := svc.CreateAPIKey(u, "k", nil, 0, 0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

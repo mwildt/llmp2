@@ -23,6 +23,7 @@ type Upstream struct {
 	BaseURL   string   `json:"base_url"`
 	Models    []string `json:"models"`
 	Enabled   bool     `json:"enabled"`
+	RPM       int      `json:"rpm"` // per-upstream requests-per-minute limit, 0 = unlimited
 	APIKeySet bool     `json:"api_key_set"` // projection of secret presence
 }
 
@@ -32,6 +33,7 @@ type UpstreamInput struct {
 	BaseURL string   `json:"base_url"`
 	Models  []string `json:"models"`
 	Enabled *bool    `json:"enabled"`
+	RPM     int      `json:"rpm"`
 	APIKey  *string  `json:"api_key"` // nil = keep existing
 }
 
@@ -58,7 +60,8 @@ CREATE TABLE IF NOT EXISTS upstreams (
 	name     TEXT NOT NULL,
 	base_url TEXT NOT NULL,
 	models   TEXT NOT NULL,
-	enabled  INTEGER NOT NULL DEFAULT 1
+	enabled  INTEGER NOT NULL DEFAULT 1,
+	rpm      INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS upstream_secrets (
 	upstream_id TEXT PRIMARY KEY,
@@ -146,7 +149,7 @@ func (cs *ConfigService) rebuild() error {
 	if cs.db == nil {
 		return nil
 	}
-	rows, err := cs.db.Query(`SELECT id, name, base_url, models, enabled FROM upstreams`)
+	rows, err := cs.db.Query(`SELECT id, name, base_url, models, enabled, rpm FROM upstreams`)
 	if err != nil {
 		return err
 	}
@@ -155,7 +158,7 @@ func (cs *ConfigService) rebuild() error {
 		var u Upstream
 		var models []byte
 		var enabled int
-		if err := rows.Scan(&u.ID, &u.Name, &u.BaseURL, &models, &enabled); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.BaseURL, &models, &enabled, &u.RPM); err != nil {
 			return err
 		}
 		_ = json.Unmarshal(models, &u.Models)
@@ -251,7 +254,7 @@ func (cs *ConfigService) Delete(id string) error {
 }
 
 func (cs *ConfigService) upsert(id string, in UpstreamInput, created bool) (Upstream, error) {
-	u := Upstream{ID: id, Name: in.Name, BaseURL: in.BaseURL, Models: in.Models, Enabled: true}
+	u := Upstream{ID: id, Name: in.Name, BaseURL: in.BaseURL, Models: in.Models, Enabled: true, RPM: in.RPM}
 	if in.Enabled != nil {
 		u.Enabled = *in.Enabled
 	}
@@ -266,8 +269,8 @@ func (cs *ConfigService) upsert(id string, in UpstreamInput, created bool) (Upst
 		if u.Enabled {
 			enabled = 1
 		}
-		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO upstreams (id, name, base_url, models, enabled) VALUES (?, ?, ?, ?, ?)`,
-			u.ID, u.Name, u.BaseURL, marshal(u.Models), enabled); err != nil {
+		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO upstreams (id, name, base_url, models, enabled, rpm) VALUES (?, ?, ?, ?, ?, ?)`,
+			u.ID, u.Name, u.BaseURL, marshal(u.Models), enabled, u.RPM); err != nil {
 			return Upstream{}, err
 		}
 		if in.APIKey != nil {
@@ -293,7 +296,8 @@ func (cs *ConfigService) upsert(id string, in UpstreamInput, created bool) (Upst
 		BaseURL string   `json:"base_url"`
 		Models  []string `json:"models"`
 		Enabled bool     `json:"enabled"`
-	}{u.Name, u.BaseURL, u.Models, u.Enabled}
+		RPM     int      `json:"rpm"`
+	}{u.Name, u.BaseURL, u.Models, u.Enabled, u.RPM}
 	if err := cs.appendEvent(evType, id, marshal(public)); err != nil {
 		return Upstream{}, err
 	}
@@ -375,6 +379,7 @@ func (cs *ConfigService) Candidates(model string) []Upstream {
 		return out
 	}
 	if group.Strategy == StrategyRoundRobin {
+		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		cs.rrCounters[group.ID]++
 		first := (cs.rrCounters[group.ID] - 1) % len(out)
 		return append(append([]Upstream{}, out[first:]...), out[:first]...)

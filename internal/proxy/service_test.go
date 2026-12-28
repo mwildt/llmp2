@@ -39,7 +39,7 @@ func TestForwardNonStreamed(t *testing.T) {
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1"})
 
-	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
 
 	body, _ := json.Marshal(map[string]any{"model": "m1", "stream": false})
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(string(body)))
@@ -67,7 +67,7 @@ func TestForwardSSE(t *testing.T) {
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1"})
 
-	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
 	body, _ := json.Marshal(map[string]any{"model": "m1", "stream": true})
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer "+plaintext)
@@ -95,7 +95,7 @@ func TestForwardModelNotAllowed(t *testing.T) {
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1"})
 
-	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", []string{"m1"}, nil)
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", []string{"m1"}, 0, 0, nil)
 	req := httptest.NewRequest(http.MethodPost, "/", nil)
 	req.Header.Set("Authorization", "Bearer "+plaintext)
 	ctx, _ := p.KeyFromRequest(req)
@@ -112,7 +112,7 @@ func TestModelsFilteredByKey(t *testing.T) {
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1", "m2"})
 
-	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", []string{"m2"}, nil)
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", []string{"m2"}, 0, 0, nil)
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.Header.Set("Authorization", "Bearer "+plaintext)
 	ctx, _ := p.KeyFromRequest(req)
@@ -145,7 +145,7 @@ func TestForwardFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
 	body, _ := json.Marshal(map[string]any{"model": "m1"})
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer "+plaintext)
@@ -170,7 +170,7 @@ func TestForwardFailoverGivesUpOn4xx(t *testing.T) {
 	_, p, u := newTestStack(up, []string{"m1"})
 	_, _ = p.config.Add(UpstreamInput{Name: "second", BaseURL: up.URL, Models: []string{"m1"}})
 
-	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, nil)
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
 	body, _ := json.Marshal(map[string]any{"model": "m1"})
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
 	req.Header.Set("Authorization", "Bearer "+plaintext)

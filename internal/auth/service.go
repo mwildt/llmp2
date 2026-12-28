@@ -135,7 +135,7 @@ func (s *Service) Logout(token string) {
 // empty list means all models allowed by the owner. The plaintext key is
 // returned exactly once. subset validation uses the model catalog resolver,
 // which the chat-proxy registers at startup.
-func (s *Service) CreateAPIKey(owner User, name string, whitelist []string, expiresAt *time.Time) (APIKey, string, error) {
+func (s *Service) CreateAPIKey(owner User, name string, whitelist []string, rpm, tpm int, expiresAt *time.Time) (APIKey, string, error) {
 	if len(whitelist) > 0 {
 		ownerModels := s.ownerAllowedModels(owner)
 		for _, m := range whitelist {
@@ -155,6 +155,8 @@ func (s *Service) CreateAPIKey(owner User, name string, whitelist []string, expi
 		Prefix:         prefix,
 		Hash:           hashKey(plaintext),
 		ModelWhitelist: whitelist,
+		RPM:            rpm,
+		TPM:            tpm,
 		ExpiresAt:      expiresAt,
 		CreatedAt:      time.Now().UTC(),
 	}
