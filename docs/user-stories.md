@@ -1,0 +1,174 @@
+# LLMP2 – User Stories
+
+Epics: **AUTH** (authentication), **PROXY** (chat-proxy), **STATS** (usage-stats),
+**FE** (Frontends/SPAs), **OPS** (Betrieb/Infrastruktur).
+
+## Epic AUTH – Authentication
+
+### AUTH-1: Lokaler Login
+Als User möchte ich mich mit E-Mail/Passwort auf `/` einloggen,
+damit ich Zugriff auf die Apps erhalte, die mir zustehen.
+- Akzeptanz: Falsche Credentials → Fehlermeldung; Erfolgreich → Session-Cookie (HttpOnly,
+  signiert), Redirect auf die Standard-App gemäß Rolle.
+
+### AUTH-2: Logout & Session-Anzeige
+Als User möchte ich mich ausloggen und sehen, wo ich angemeldet bin,
+damit ich die Kontrolle über meine Session habe.
+- Akzeptanz: Logout invalidiert die Session serverseitig; Header zeigt User + Rolle.
+
+### AUTH-3: Eigenes Profil einsehen
+Als User möchte ich mein Profil und meine Berechtigungen (Authorities) einsehen,
+damit ich weiß, was ich darf.
+
+### AUTH-4: Rollen & Authorities verwalten (Admin)
+Als Admin möchte ich User anlegen, Rollen definieren und Authorities zuweisen,
+damit ich Zugriffskontrolle zentral steuern kann.
+- Akzeptanz: Rollen sind Sets aus Authorities (Wildcards erlaubt); Änderungen wirken
+  ohne Neuanmeldung spätestens nach Cache-Invalidierung (Event).
+
+### AUTH-5: Authorities sichtbar machen
+Als User möchte ich im Login-/Profil-Bereich die verfügbaren Module und deren
+Ressourcen-Typen sehen, damit die Berechtigungen nachvollziehbar sind.
+- Akzeptanz: Module registrieren Ressourcen-Typen in der Capability-Registry.
+
+### AUTH-6: API-Key erstellen (Developer)
+Als User möchte ich API-Keys erstellen, die (ein Subset) meiner Rechte tragen,
+damit ich den Chat-Proxy aus Anwendungen nutzen kann.
+- Aktenanz: Key wird genau einmal im Klartext angezeigt; gespeichert wird nur der Hash;
+  Pfad `sk-llmp2-<prefix>-...`; Pflicht: Name, optional Expiry, Modell-Whitelist, IP-Scopes.
+
+### AUTH-7: API-Key verwalten & widerrufen
+Als User möchte ich meine Keys auflisten, umbenennen und widerrufen,
+damit ich verlorene Keys sofort unschädlich machen kann.
+- Akzeptanz: Revocation wirkt spätestens nach ~5s auch im Proxy (Event-Invalidierung).
+
+### AUTH-8: LDAP-Provider
+Als Admin möchte ich LDAP als Identity-Provider konfigurieren,
+damit meine User sich mit Bestands-Credentials anmelden.
+- Akzeptanz: Bind-Authentifizierung nur beim Login; Rollen-Mapping konfigurierbar.
+
+### AUTH-9: YAML-Provider (Bootstrap)
+Als Betreiber möchte ich einen initialen Admin per YAML-Datei bootstrapen,
+damit ein leerer Server nutzbar wird.
+- Akzeptanz: Nur aktiv, wenn konfiguriert; nach Bootstrap deaktivierbar.
+
+## Epic PROXY – Chat-Proxy
+
+### PROXY-1: OpenAI-kompatible API
+Als API-Client möchte ich `/v1/chat/completions` und `/v1/models` mit einem LLMP2-Key
+im `Authorization: Bearer`-Header aufrufen,
+damit bestehende OpenAI-SDKs unverändert funktionieren.
+- Aktenanz: Response-Format kompatibel zu OpenAI; ungültiger Key → 401;
+  fehlende Modell-Berechtigung → 403.
+
+### PROXY-2: Streaming (SSE)
+Als API-Client möchte ich gestreamte Antworten (SSE, `stream: true`) erhalten,
+damit lange Antworten sofort sichtbar werden.
+- Akzeptanz: Chunks werden durchgereicht; Client-Abbruch bricht auch den
+  Upstream-Request ab.
+
+### PROXY-3: Upstreams verwalten (Admin)
+Als Admin möchte ich Upstreams (Base-URL, API-Key, Modelle, Limits) anlegen,
+damit ich neue Provider ohne Neustart anbinden kann.
+- Akzeptanz: Hot-Reload der Konfiguration.
+
+### PROXY-4: Virtuelle Gruppen
+Als Admin möchte ich virtuelle Provider als Gruppe von Upstreams definieren
+(Strategie: round-robin/weighted/priority),
+damit Modelle resilient und effizient bedient werden.
+- Akzeptanz: Einem Modell ist eine virtuelle Gruppe zugeordnet; die Gruppe entscheidet
+  über den konkreten Upstream.
+
+### PROXY-5: Load Balancing & Failover
+Als Admin möchte ich, dass bei Upstream-Fehlern automatisch der nächste Kandidat
+ausprobiert wird, damit Ausfälle transparent abgefangen werden.
+- Akzeptanz: 5xx/Timeout/429 → Retry/Fallback gemäß Strategie; bei Streaming nur
+  vor dem ersten Token; Health-Status je Upstream sichtbar.
+
+### PROXY-6: Throttling
+Als Admin möchte ich Rate-Limits (RPM/TPM) pro Key und pro Upstream setzen,
+damit einzelne Nutzer keinen Upstream blockieren.
+- Akzeptanz: Limit-Überschreitung → 429 mit Retry-After.
+
+### PROXY-7: Modell-Whitelist pro Key erzwingen
+Als Key-Besitzer akzeptiere ich, dass mein Key nur die freigegebenen Modelle nutzen
+kann, damit Rechte-Subsets durchgesetzt werden.
+
+### PROXY-8: Usage-Event pro Request
+Als Betreiber möchte ich, dass pro Request ein Usage-Event (Key, User, Modell,
+Tokens, Latenz, Status) emittiert wird, damit Statistik ohne Blockierung des
+Datenwegs entsteht.
+- Akzeptanz: Event-Verlust ändert das Antwortverhalten nicht.
+
+## Epic STATS – Usage Stats
+
+### STATS-1: Eigene Usage sehen
+Als User möchte ich Token-Verbrauch, Kosten und Performance meiner Keys einsehen,
+damit ich meinen Verbrauch kontrollieren kann.
+- Akzeptanz: Nur eigene Keys sichtbar; Default-Zeitraum z.B. letzte 7 Tage.
+
+### STATS-2: Globale Usage sehen (Admin)
+Als Admin möchte ich die Usage aller User/Keys sehen, gruppiert nach Modell,
+Key, User und virtueller Gruppe, damit ich Kapazität und Kosten steuern kann.
+
+### STATS-3: Zeitaggregation
+Als Nutzer der Monitoring-App möchte ich zwischen Stunde/Tag/Woche/Monat als
+Aggregationsebene wechseln, damit Trends sichtbar werden.
+- Akzeptanz: Rollups vorberechnet; Abfragen < 500ms für gängige Zeitfenster.
+
+### STATS-4: Kosten-Tracking
+Als Admin möchte ich pro Modell eine Preis/Token-Tabelle pflegen,
+damit Kosten pro Request, Key und User ausgewiesen werden.
+
+### STATS-5: Performance-Monitoring
+Als Admin möchte ich Latenz-Verteilungen und Fehlerquoten je Upstream/virtueller
+Gruppe sehen, damit ich die Strategien tunen kann.
+
+## Epic FE – Frontends (Lit-Element-SPAs)
+
+### FE-1: Login-App (`/`)
+Als Besucher möchte ich auf `/` Login/Logout und eine Navigation zu den für mich
+sichtbaren Apps (`/developer`, `/admin`, `/usage`), damit ich mich zurechtfinde.
+- Akzeptanz: Apps, für die ich keine Berechtigung habe, werden nicht angezeigt/verlinkt.
+
+### FE-2: Developer-App (`/developer`)
+Als User möchte ich auf `/developer` Keys erstellen, Modell-Zuweisungen vornehmen
+(default: alle mir erlaubten), verfügbare Modelle listen und einen Chat-Test ausführen,
+damit ich ohne externe Tools arbeiten kann.
+- Akzeptanz: Chat-Test nutzt denselben Code-Pfad wie die öffentliche API (SSE im Browser).
+
+### FE-3: Admin-App (`/admin`)
+Als Admin möchte ich auf `/admin` Upstreams, virtuelle Gruppen, Users und Rollen
+verwalten, damit ich den Betrieb zentral steuern kann.
+
+### FE-4: Monitoring-App (`/usage`)
+Als User/Admin möchte ich auf `/usage` Diagramme (Token, Kosten, Latenz) mit Filtern
+sehen, deren Datenumfang meiner Rolle entspricht.
+
+### FE-5: Geteilte Session über Apps
+Als User möchte ich zwischen den Apps wechseln, ohne mich neu einzuloggen,
+damit die Apps wie ein Produkt wirken.
+- Akzeptanz: Eine Session-Cookie für alle Pfade; 401 → Redirect auf `/`.
+
+### FE-6: Gemeinsames Design-System
+Als Entwickler möchte ich ein gemeinsames Atomic-Design-Package (tokens, atoms,
+molecules, organisms) nutzen, damit alle Apps konsistent aussehen und Styling
+zentral wartbar ist.
+
+## Epic OPS – Betrieb
+
+### OPS-1: Konfiguration & Secrets
+Als Betreiber möchte ich Upstream-Keys und Provider-Konfiguration über
+Umgebung/Konfig-Dateien verwalten, damit keine Secrets im Code liegen.
+
+### OPS-2: Health & Readiness
+Als Betreiber möchte ich `/healthz` und `/readyz` Endpunkte, damit der Service
+orchestrierbar ist.
+
+### OPS-3: Persistenz
+Als Betreiber möchte ich pro Modul einen konfigurierbaren Store (default: SQLite/Postgres),
+damit ich ohne Infrastruktur starten und später skalieren kann.
+
+### OPS-4: Audit-Trail
+Als Admin möchte ich sicherheitsrelevante Events (Login, Key-Erstellung/Revocation,
+Rollenänderungen) als Audit-Events aufgezeichnet sehen.
