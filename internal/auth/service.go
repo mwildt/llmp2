@@ -297,6 +297,15 @@ func (s *Service) SetModelCatalog(fn func(User) []string) {
 	s.catalogMu.Unlock()
 }
 
+func (s *Service) AllowedModels(u User) []string {
+	stored, ok := s.store.GetUser(u.ID)
+	if !ok {
+		return nil
+	}
+	stored.Authorities = s.EffectiveAuthorities(stored)
+	return s.ownerAllowedModels(stored)
+}
+
 func contains(list []string, v string) bool {
 	for _, item := range list {
 		if item == v {

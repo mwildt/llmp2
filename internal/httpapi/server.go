@@ -79,6 +79,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/keys", s.requireAuthority("key", "manage", s.handleListKeys))
 	s.mux.HandleFunc("POST /api/keys", s.requireAuthority("key", "manage", s.handleCreateKey))
 	s.mux.HandleFunc("DELETE /api/keys/{id}", s.requireAuthority("key", "manage", s.handleRevokeKey))
+	s.mux.HandleFunc("GET /api/models", s.requireAuthority("key", "manage", s.handleOwnerModels))
 
 	s.mux.HandleFunc("GET /api/stats", s.requireSession(s.handleStats))
 
@@ -195,6 +196,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // --- api keys (developer) ---
+
+func (s *Server) handleOwnerModels(w http.ResponseWriter, _ *http.Request, u auth.User) {
+	writeJSON(w, http.StatusOK, map[string]any{"models": s.auth.AllowedModels(u)})
+}
 
 func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, u auth.User) {
 	keys := s.auth.ListKeysForOwner(u.ID)
