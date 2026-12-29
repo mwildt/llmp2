@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -110,6 +111,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/admin/roles/{id}/grants", s.requireAdmin(s.handleGetRoleGrants))
 	s.mux.HandleFunc("PUT /api/admin/roles/{id}/grants", s.requireAdmin(s.handleSetRoleGrants))
 	s.mux.HandleFunc("GET /api/admin/inventory", s.requireAdmin(s.handleInventory))
+	s.mux.HandleFunc("GET /api/admin/health", s.requireAdmin(s.handleModelHealth))
+	s.mux.HandleFunc("POST /api/admin/models/{id}/health/reset", s.requireAdmin(s.handleModelHealthReset))
 	s.mux.HandleFunc("PUT /api/admin/users/{id}/roles", s.requireAdmin(s.handleAdminSetUserRoles))
 
 	s.mux.HandleFunc("GET /api/admin/virtual-models", s.requireAdmin(s.handleListVirtualModels))
@@ -454,6 +457,46 @@ func (s *Server) handleSetRoleGrants(w http.ResponseWriter, r *http.Request, act
 	}
 	s.audit(actor.Email, "role.grants_changed", id)
 	writeJSON(w, http.StatusOK, map[string]any{"role_id": id, "resources": req.Resources})
+}
+
+func (s *Server) handleModelHealth(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	type healthView struct {
+		ModelID string `json:"model_id"`
+		Name    string `json:"name"`
+		Status  string `json:"status"`
+		proxy.HealthReport
+	}
+	byID := map[string]proxy.Model{}
+	for _, m := range s.proxy.Config().ListModels() {
+		byID[m.ID] = m
+	}
+	reports := map[string]proxy.HealthReport{}
+	for _, r := range s.proxy.Health().Reports() {
+		reports[r.ModelID] = r
+	}
+	out := make([]healthView, 0, len(byID))
+	for id, m := range byID {
+		r := reports[id]
+		if r.ModelID == "" {
+			r = s.proxy.Health().Report(id)
+		}
+		out = append(out, healthView{ModelID: id, Name: m.PublicName, Status: string(r.Status), HealthReport: r})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) handleModelHealthReset(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	id := r.PathValue("id")
+	for _, m := range s.proxy.Config().ListModels() {
+		if m.ID == id {
+			ch := s.proxy.Health().Reset(id)
+			s.audit(actor.Email, "model.health_reset", id)
+			writeJSON(w, http.StatusOK, ch)
+			return
+		}
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 }
 
 func (s *Server) handleInventory(w http.ResponseWriter, _ *http.Request, _ auth.User) {

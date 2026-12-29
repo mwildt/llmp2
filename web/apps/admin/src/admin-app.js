@@ -31,6 +31,7 @@ class AdminApp extends LitElement {
     newRole: { type: Object },
     grantsRole: { type: String }, // rollen-id, deren grants gerade editiert werden
     grantsDraft: { type: Object }, // { "type:id": true }
+    health: { type: Array },
   };
     ready: { type: Boolean },
 
@@ -49,6 +50,11 @@ class AdminApp extends LitElement {
     .error { color: var(--ll-danger); font-size: 0.85rem; }
     .ok { color: var(--ll-success); font-size: 0.85rem; margin-top: 0.5rem; }
     .muted { color: var(--ll-text-muted); font-size: 0.85rem; }
+    .badge { display: inline-block; padding: 0.15rem 0.6rem; border-radius: 999px; font-size: 0.75rem;
+      border: 1px solid var(--ll-border); }
+    .badge.stable { color: var(--ll-success); border-color: var(--ll-success); }
+    .badge.unstable { color: var(--ll-warning); border-color: var(--ll-warning); }
+    .badge.down { color: var(--ll-danger); border-color: var(--ll-danger); }
     pre { background: var(--ll-bg); padding: 0.75rem; border-radius: var(--ll-radius);
       border: 1px solid var(--ll-border); font-size: 0.8rem; overflow: auto; }
     .boot { display: flex; align-items: center; justify-content: center; gap: 0.75rem;
@@ -78,6 +84,7 @@ class AdminApp extends LitElement {
     this.newRole = {};
     this.grantsRole = '';
     this.grantsDraft = {};
+    this.health = [];
   }
 
   async connectedCallback() {
@@ -98,6 +105,7 @@ class AdminApp extends LitElement {
       prices: () => api('/api/admin/prices').then((v) => (this.prices = v)),
       roles: () => api('/api/admin/roles').then((v) => (this.roles = v)),
       inventory: () => api('/api/admin/inventory').then((v) => (this.inventory = v)),
+      health: () => api('/api/admin/health').then((v) => (this.health = v)),
       audit: () => api('/api/admin/audit?limit=50').then((v) => (this.audit = v)),
     };
     this.error = '';
@@ -199,6 +207,15 @@ class AdminApp extends LitElement {
       this.grantsRole = '';
       await this.load();
     } catch (err) { this.error = err.message; }
+  }
+
+  healthOf(modelID) {
+    return (this.health || []).find((h) => h.model_id === modelID);
+  }
+
+  async resetHealth(m) {
+    await api('/api/admin/models/' + m.id + '/health/reset', { method: 'POST' }).catch(() => {});
+    await this.load();
   }
 
   // --- providers ---
@@ -512,14 +529,20 @@ class AdminApp extends LitElement {
       <ll-card heading="Modelle (Übersicht)">
         <ll-table
           .columns=${[{ key: 'public_name', label: 'Öffentlicher Name' }, { key: 'upstream_model', label: 'Upstream-Modell' },
-                      { key: 'provider', label: 'Provider' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
-          .rows=${(this.models || []).map((m) => ({
-            public_name: m.public_name,
-            upstream_model: m.upstream_model,
-            provider: (this.providers || []).find((p) => p.id === m.provider_id)?.name || m.provider_id,
-            status: m.enabled ? 'aktiv' : 'deaktiviert',
-            actions: html`<ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>`,
-          }))}>
+                      { key: 'provider', label: 'Provider' }, { key: 'status', label: 'Status' },
+                      { key: 'health', label: 'Health' }, { key: 'actions', label: '' }]}
+          .rows=${(this.models || []).map((m) => {
+            const h = this.healthOf(m.id);
+            return {
+              public_name: m.public_name,
+              upstream_model: m.upstream_model,
+              provider: (this.providers || []).find((p) => p.id === m.provider_id)?.name || m.provider_id,
+              status: m.enabled ? 'aktiv' : 'deaktiviert',
+              health: html`<span class="badge ${(h?.status) || 'stable'}">${(h?.status) || 'stable'}</span>`,
+              actions: html`<ll-button @ll-click=${() => this.resetHealth(m)}>Health-Reset</ll-button>
+                <ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>`,
+            };
+          })}>
         </ll-table>
         <p class="muted">Welche Nutzer ein Modell sehen dürfen, wird über Rollen geregelt (Tab „Rollen“).</p>
       </ll-card>
@@ -555,7 +578,12 @@ class AdminApp extends LitElement {
           .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
           .rows=${(this.virtualModels || []).map((vm) => ({
             public_name: vm.public_name,
-            members: (vm.members || []).map((mid) => (this.models || []).find((m) => m.id === mid)?.public_name || mid).join(', '),
+            members: (vm.members || []).map((mid) => {
+              const m = (this.models || []).find((x) => x.id === mid);
+              const h = this.healthOf(mid);
+              const badge = html`<span class="badge ${(h?.status) || 'stable'}">${(h?.status) || 'stable'}</span>`;
+              return (m ? m.public_name : mid) + ' ' + '(' + ((h?.status) || 'stable') + ')';
+            }).join(', '),
             status: vm.enabled ? 'aktiv' : 'deaktiviert',
             actions: html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>`,
           }))}>

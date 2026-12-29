@@ -375,3 +375,58 @@ func TestProviderKeyValidationAndRemoteModels(t *testing.T) {
 		t.Fatalf("unknown provider remote = %d, want 404", code)
 	}
 }
+
+func TestModelHealthAPI(t *testing.T) {
+	bus := events.NewMemoryBus()
+	authSvc := auth.NewService(auth.NewMemoryStore())
+	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(up.Close)
+	cfg := proxy.NewMemoryConfig()
+	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
+	m, _ := cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1"})
+	proxySvc := proxy.NewService(authSvc, bus, cfg)
+	statsSvc := stats.NewService(bus, "")
+	t.Cleanup(statsSvc.Close)
+	f := newFixture(t, authSvc, proxySvc, statsSvc, bus)
+
+	f.login("admin@x", "pw")
+
+	// anfangs stable
+	var list []map[string]any
+	if code := f.do(http.MethodGet, "/api/admin/health", "", &list); code != http.StatusOK {
+		t.Fatalf("health = %d", code)
+	}
+	if len(list) != 1 || list[0]["status"] != "stable" {
+		t.Fatalf("health = %v", list)
+	}
+
+	// 5 fehlgeschlagene requests -> down
+	for i := 0; i < 5; i++ {
+		proxySvc.Health().Record(m.ID, true)
+	}
+	if code := f.do(http.MethodGet, "/api/admin/health", "", &list); code != http.StatusOK {
+		t.Fatalf("health = %d", code)
+	}
+	if list[0]["status"] != "down" {
+		t.Fatalf("status = %v, want down", list[0]["status"])
+	}
+
+	// reset -> stable
+	if code := f.do(http.MethodPost, "/api/admin/models/"+m.ID+"/health/reset", "", nil); code != http.StatusOK {
+		t.Fatalf("reset = %d", code)
+	}
+	if code := f.do(http.MethodGet, "/api/admin/health", "", &list); code != http.StatusOK {
+		t.Fatalf("health = %d", code)
+	}
+	if list[0]["status"] != "stable" {
+		t.Fatalf("status after reset = %v", list[0]["status"])
+	}
+
+	// unbekanntes modell -> 404
+	if code := f.do(http.MethodPost, "/api/admin/models/nope/health/reset", "", nil); code != http.StatusNotFound {
+		t.Fatalf("reset unknown = %d", code)
+	}
+}
