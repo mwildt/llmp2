@@ -673,7 +673,7 @@ class AdminApp extends LitElement {
               upstream_model: m.upstream_model,
               provider: (this.providers || []).find((p) => p.id === m.provider_id)?.name || m.provider_id,
               status: m.enabled ? 'aktiv' : 'deaktiviert',
-              health: html`<span class="badge ${(h?.status) || 'stable'}">${(h?.status) || 'stable'}</span>`,
+              health: this.can('health', 'read') ? html`<span class="badge ${(h?.status) || 'stable'}">${(h?.status) || 'stable'}</span>` : '–',
               actions: html`${this.can('health', 'manage') ? html`<ll-button @ll-click=${() => this.resetHealth(m)}>Health-Reset</ll-button>` : ''}
                 ${this.can('model', 'manage') ? html`<ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>` : ''}`,
             };
@@ -716,7 +716,7 @@ class AdminApp extends LitElement {
             members: (vm.members || []).map((mid) => {
               const m = (this.models || []).find((x) => x.id === mid);
               const h = this.healthOf(mid);
-              return (m ? m.public_name : mid) + ' (' + ((h?.status) || 'stable') + ')';
+              return (m ? m.public_name : mid) + (this.can('health', 'read') ? ' (' + ((h?.status) || 'stable') + ')' : '');
             }).join(', '),
             status: vm.enabled ? 'aktiv' : 'deaktiviert',
             actions: this.can('router', 'manage') ? html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>` : '',
