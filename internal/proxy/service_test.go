@@ -22,7 +22,7 @@ func newTestStack(upstream *httptest.Server, models []string) (*auth.Service, *S
 	cfg := NewMemoryConfig()
 	pv, _ := cfg.AddProvider(ProviderInput{Name: "test", BaseURL: upstream.URL, APIKey: strPtr("up-key")})
 	for _, m := range models {
-		_, _ = cfg.AddModel(pv.ID, ModelInput{UpstreamModel: m, PublicName: m, AllowedGroups: []string{"*"}})
+		_, _ = cfg.AddModel(pv.ID, ModelInput{UpstreamModel: m, PublicName: m})
 	}
 	p := NewService(authSvc, bus, cfg)
 	return authSvc, p, &u
@@ -168,9 +168,9 @@ func TestForwardUnknownModel404(t *testing.T) {
 	// is not in the catalog either -> 403. To hit the 404 path we onboard a
 	// second model and disable it.
 	pv := p.config.ListProviders()[0]
-	m, _ := p.config.AddModel(pv.ID, ModelInput{UpstreamModel: "x", PublicName: "gone", AllowedGroups: []string{"*"}})
+	m, _ := p.config.AddModel(pv.ID, ModelInput{UpstreamModel: "x", PublicName: "gone"})
 	off := false
-	_, _ = p.config.UpdateModel(m.ID, ModelInput{UpstreamModel: "x", PublicName: "gone", AllowedGroups: []string{"*"}, Enabled: &off})
+	_, _ = p.config.UpdateModel(m.ID, ModelInput{UpstreamModel: "x", PublicName: "gone", Enabled: &off})
 	body2, _ := json.Marshal(map[string]any{"model": "m1"}) // allowed model to get past authz
 	req2 := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body2)))
 	req2.Header.Set("Authorization", "Bearer "+plaintext)

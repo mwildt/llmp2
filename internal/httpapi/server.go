@@ -103,6 +103,15 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/models/{id}", s.requireAdmin(s.handleUpdateModel))
 	s.mux.HandleFunc("DELETE /api/admin/models/{id}", s.requireAdmin(s.handleDeleteModel))
 
+	s.mux.HandleFunc("GET /api/admin/roles", s.requireAdmin(s.handleListRoles))
+	s.mux.HandleFunc("POST /api/admin/roles", s.requireAdmin(s.handleCreateRole))
+	s.mux.HandleFunc("PUT /api/admin/roles/{id}", s.requireAdmin(s.handleUpdateRole))
+	s.mux.HandleFunc("DELETE /api/admin/roles/{id}", s.requireAdmin(s.handleDeleteRole))
+	s.mux.HandleFunc("GET /api/admin/roles/{id}/grants", s.requireAdmin(s.handleGetRoleGrants))
+	s.mux.HandleFunc("PUT /api/admin/roles/{id}/grants", s.requireAdmin(s.handleSetRoleGrants))
+	s.mux.HandleFunc("GET /api/admin/inventory", s.requireAdmin(s.handleInventory))
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/roles", s.requireAdmin(s.handleAdminSetUserRoles))
+
 	s.mux.HandleFunc("GET /api/admin/virtual-models", s.requireAdmin(s.handleListVirtualModels))
 	s.mux.HandleFunc("POST /api/admin/virtual-models", s.requireAdmin(s.handleCreateVirtualModel))
 	s.mux.HandleFunc("PUT /api/admin/virtual-models/{id}", s.requireAdmin(s.handleUpdateVirtualModel))
@@ -278,11 +287,12 @@ func (s *Server) handleAdminListUsers(w http.ResponseWriter, _ *http.Request, _ 
 		ID          string    `json:"id"`
 		Email       string    `json:"email"`
 		Authorities []string  `json:"authorities"`
+		RoleIDs     []string  `json:"role_ids"`
 		CreatedAt   time.Time `json:"created_at"`
 	}
 	out := make([]userView, 0, len(users))
 	for _, u := range users {
-		out = append(out, userView{ID: u.ID, Email: u.Email, Authorities: u.Authorities, CreatedAt: u.CreatedAt})
+		out = append(out, userView{ID: u.ID, Email: u.Email, Authorities: u.Authorities, RoleIDs: u.RoleIDs, CreatedAt: u.CreatedAt})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -340,6 +350,114 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleAdminSetUserRoles(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	id := r.PathValue("id")
+	var req struct {
+		RoleIDs []string `json:"role_ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "role_ids required"})
+		return
+	}
+	u, err := s.auth.SetUserRoles(id, req.RoleIDs)
+	if err != nil {
+		if errors.Is(err, auth.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "user.roles_changed", u.ID)
+	writeJSON(w, http.StatusOK, map[string]any{"id": u.ID, "email": u.Email, "role_ids": u.RoleIDs})
+}
+
+func (s *Server) handleListRoles(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.auth.ListRoles())
+}
+
+func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
+		return
+	}
+	role, err := s.auth.CreateRole(req.Name)
+	if err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "role.created", role.ID)
+	writeJSON(w, http.StatusCreated, role)
+}
+
+func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	id := r.PathValue("id")
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
+		return
+	}
+	role, err := s.auth.UpdateRole(id, req.Name)
+	if err != nil {
+		if errors.Is(err, auth.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+			return
+		}
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "role.changed", role.ID)
+	writeJSON(w, http.StatusOK, role)
+}
+
+func (s *Server) handleDeleteRole(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	id := r.PathValue("id")
+	if err := s.auth.DeleteRole(id); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	if err := s.proxy.Config().SetRoleGrants(id, nil); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "role.removed", id)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleGetRoleGrants(w http.ResponseWriter, r *http.Request, _ auth.User) {
+	grant, ok := s.proxy.Config().GetRoleGrants(r.PathValue("id"))
+	if !ok {
+		grant = proxy.RoleGrant{RoleID: r.PathValue("id"), Resources: []proxy.ResourceRef{}}
+	}
+	writeJSON(w, http.StatusOK, grant)
+}
+
+func (s *Server) handleSetRoleGrants(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	id := r.PathValue("id")
+	var req struct {
+		Resources []proxy.ResourceRef `json:"resources"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "resources required"})
+		return
+	}
+	if err := s.proxy.Config().SetRoleGrants(id, req.Resources); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "role.grants_changed", id)
+	writeJSON(w, http.StatusOK, map[string]any{"role_id": id, "resources": req.Resources})
+}
+
+func (s *Server) handleInventory(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.proxy.Config().Inventory())
 }
 
 func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request, _ auth.User) {

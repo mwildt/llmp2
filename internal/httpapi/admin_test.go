@@ -102,7 +102,7 @@ func TestAdminUserManagement(t *testing.T) {
 	t.Cleanup(up.Close)
 	cfg := proxy.NewMemoryConfig()
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
-	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
+	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1"})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
@@ -159,7 +159,7 @@ func TestAdminCreateUserValidation(t *testing.T) {
 	t.Cleanup(up.Close)
 	cfg := proxy.NewMemoryConfig()
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
-	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
+	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1"})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
@@ -185,7 +185,7 @@ func TestAuditTrail(t *testing.T) {
 	t.Cleanup(up.Close)
 	cfg := proxy.NewMemoryConfig()
 	pv, _ := cfg.AddProvider(proxy.ProviderInput{Name: "test", BaseURL: up.URL})
-	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1", AllowedGroups: []string{"*"}})
+	_, _ = cfg.AddModel(pv.ID, proxy.ModelInput{UpstreamModel: "m1", PublicName: "m1"})
 	proxySvc := proxy.NewService(authSvc, bus, cfg)
 	statsSvc := stats.NewService(bus, "")
 	t.Cleanup(statsSvc.Close)
@@ -208,7 +208,7 @@ func TestAuditTrail(t *testing.T) {
 	}
 }
 
-func TestProviderModelOnboardingAndGroupRelease(t *testing.T) {
+func TestRolesAndModelAccess(t *testing.T) {
 	bus := events.NewMemoryBus()
 	authSvc := auth.NewService(auth.NewMemoryStore())
 	_ = authSvc.EnsureBootstrapAdmin("admin@x", "pw")
@@ -222,85 +222,96 @@ func TestProviderModelOnboardingAndGroupRelease(t *testing.T) {
 
 	f.login("admin@x", "pw")
 
-	// provider anlegen
+	// provider + zwei modelle
 	var provider struct{ ID string }
 	if code := f.do(http.MethodPost, "/api/admin/providers", `{"name":"Open AI","base_url":"`+up.URL+`"}`, &provider); code != http.StatusCreated {
 		t.Fatalf("create provider = %d", code)
 	}
-	// duplicate name -> 409
-	if code := f.do(http.MethodPost, "/api/admin/providers", `{"name":"Open AI","base_url":"`+up.URL+`"}`, nil); code != http.StatusConflict {
-		t.Fatalf("duplicate provider = %d", code)
-	}
-
-	// modelle onboarden: eines fuer gruppe "devs", eines public
-	var m1, m2 struct{ ID string }
-	if code := f.do(http.MethodPost, "/api/admin/providers/"+provider.ID+"/models", `{"upstream_model":"gpt-4o","allowed_groups":["devs"]}`, &m1); code != http.StatusCreated {
+	var m1 struct{ ID string }
+	if code := f.do(http.MethodPost, "/api/admin/providers/"+provider.ID+"/models", `{"upstream_model":"gpt-4o"}`, &m1); code != http.StatusCreated {
 		t.Fatalf("onboard m1 = %d", code)
 	}
-	if code := f.do(http.MethodPost, "/api/admin/providers/"+provider.ID+"/models", `{"upstream_model":"gpt-4o-mini","public_name":"mini","allowed_groups":["*"]}`, &m2); code != http.StatusCreated {
+	var m2 struct{ ID string }
+	if code := f.do(http.MethodPost, "/api/admin/providers/"+provider.ID+"/models", `{"upstream_model":"gpt-4o-mini","public_name":"mini"}`, &m2); code != http.StatusCreated {
 		t.Fatalf("onboard m2 = %d", code)
 	}
 
-	// default public name
-	var models []proxy.Model
-	if code := f.do(http.MethodGet, "/api/admin/models", "", &models); code != http.StatusOK || len(models) != 2 {
-		t.Fatalf("list models = %d", code)
+	// rolle anlegen und ihr den provider freigeben
+	var role struct{ ID string }
+	if code := f.do(http.MethodPost, "/api/admin/roles", `{"name":"Projekt_x"}`, &role); code != http.StatusCreated {
+		t.Fatalf("create role = %d", code)
 	}
-	if models[0].PublicName != "mini" || models[1].PublicName != "open-ai/gpt-4o" {
-		t.Fatalf("public names = %+v", models)
+	// duplicate -> 409
+	if code := f.do(http.MethodPost, "/api/admin/roles", `{"name":"Projekt_x"}`, nil); code != http.StatusConflict {
+		t.Fatalf("duplicate role = %d", code)
+	}
+	grants := `{"resources":[{"type":"provider","id":"` + provider.ID + `"},{"type":"model","id":"` + m2.ID + `"}]}`
+	// NOTE: provider grant already covers m2; the model grant shows both ref types work
+	if code := f.do(http.MethodPut, "/api/admin/roles/"+role.ID+"/grants", grants, nil); code != http.StatusOK {
+		t.Fatalf("set grants = %d", code)
 	}
 
-	// user mit gruppe devs (anlegen erfordert admin-session)
-	f.createUser("dev@x.de", "pw", []string{"model:use", "key:manage", "group:devs"})
+	// user mit rolle: sieht beide modelle
+	f.createUser("dev@x.de", "pw", []string{"model:use", "key:manage"})
+	if code := f.do(http.MethodPut, "/api/admin/users/"+f.userID("dev@x.de")+"/roles", `{"role_ids":["`+role.ID+`"]}`, nil); code != http.StatusOK {
+		t.Fatalf("assign roles = %d", code)
+	}
 	f.logout()
 	f.login("dev@x.de", "pw")
-	var created struct{ Key string }
-	if code := f.do(http.MethodPost, "/api/keys", `{"name":"k"}`, &created); code != http.StatusCreated {
-		t.Fatalf("create key = %d", code)
+	keyModels := func() []string {
+		var created struct{ Key string }
+		if code := f.do(http.MethodPost, "/api/keys", `{"name":"k"}`, &created); code != http.StatusCreated {
+			t.Fatalf("create key = %d", code)
+		}
+		req, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/v1/models", nil)
+		req.Header.Set("Authorization", "Bearer "+created.Key)
+		res, err := f.ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var list struct {
+			Data []struct{ ID string } `json:"data"`
+		}
+		if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
+			t.Fatal(err)
+		}
+		out := make([]string, 0, len(list.Data))
+		for _, d := range list.Data {
+			out = append(out, d.ID)
+		}
+		return out
 	}
-	// /v1/models ueber den Key: nur freigegebene modelle
-	req, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/v1/models", nil)
-	req.Header.Set("Authorization", "Bearer "+created.Key)
-	res, err := f.ts.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	var list struct {
-		Data []struct{ ID string } `json:"data"`
-	}
-	if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Data) != 2 { // mini (public) + open-ai/gpt-4o (devs)
-		t.Fatalf("models for devs user = %+v", list.Data)
+	got := keyModels()
+	if len(got) != 2 || got[0] != "mini" || got[1] != "open-ai/gpt-4o" {
+		t.Fatalf("models for role user = %v", got)
 	}
 
-	// user ohne gruppe sieht nur das public modell
+	// user ohne rolle: sieht keine modelle
 	f.logout()
 	f.login("admin@x", "pw")
 	f.createUser("plain@x.de", "pw", []string{"model:use", "key:manage"})
 	f.logout()
 	f.login("plain@x.de", "pw")
-	var created2 struct{ Key string }
-	if code := f.do(http.MethodPost, "/api/keys", `{"name":"k2"}`, &created2); code != http.StatusCreated {
-		t.Fatalf("create key2 = %d", code)
+	got = keyModels()
+	if len(got) != 0 {
+		t.Fatalf("models for role-less user = %v", got)
 	}
-	req2, _ := http.NewRequest(http.MethodGet, f.ts.URL+"/v1/models", nil)
-	req2.Header.Set("Authorization", "Bearer "+created2.Key)
-	res2, err := f.ts.Client().Do(req2)
-	if err != nil {
-		t.Fatal(err)
+
+	// rolle entziehen -> cache invalidiert -> keine modelle mehr
+	f.logout()
+	f.login("admin@x", "pw")
+	if code := f.do(http.MethodPut, "/api/admin/users/"+f.userID("dev@x.de")+"/roles", `{"role_ids":[]}`, nil); code != http.StatusOK {
+		t.Fatalf("unassign roles = %d", code)
 	}
-	defer res2.Body.Close()
-	var list2 struct {
-		Data []struct{ ID string } `json:"data"`
-	}
-	_ = json.NewDecoder(res2.Body).Decode(&list2)
-	if len(list2.Data) != 1 || list2.Data[0].ID != "mini" {
-		t.Fatalf("models for plain user = %+v", list2.Data)
+	f.logout()
+	f.login("dev@x.de", "pw")
+	got = keyModels()
+	if len(got) != 0 {
+		t.Fatalf("models after role removal = %v", got)
 	}
 }
+
 
 func TestProviderKeyValidationAndRemoteModels(t *testing.T) {
 	// mock provider: /models requires the right key

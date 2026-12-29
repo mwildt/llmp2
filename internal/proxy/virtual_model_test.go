@@ -14,11 +14,11 @@ import (
 func TestVirtualModelCRUD(t *testing.T) {
 	cs := NewMemoryConfig()
 	pv, _ := cs.AddProvider(ProviderInput{Name: "A", BaseURL: "https://a/v1"})
-	m1, _ := cs.AddModel(pv.ID, ModelInput{UpstreamModel: "m1", PublicName: "a/m1", AllowedGroups: []string{"*"}})
-	m2, _ := cs.AddModel(pv.ID, ModelInput{UpstreamModel: "m2", PublicName: "a/m2", AllowedGroups: []string{"*"}})
+	m1, _ := cs.AddModel(pv.ID, ModelInput{UpstreamModel: "m1", PublicName: "a/m1"})
+	m2, _ := cs.AddModel(pv.ID, ModelInput{UpstreamModel: "m2", PublicName: "a/m2"})
 
 	vm, err := cs.AddVirtualModel(VirtualModelInput{
-		PublicName: "team-router", Members: []string{m1.ID, m2.ID}, AllowedGroups: []string{"*"},
+		PublicName: "team-router", Members: []string{m1.ID, m2.ID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -50,16 +50,13 @@ func TestVirtualModelCRUD(t *testing.T) {
 		t.Fatalf("PublicNames = %v", cs.PublicNames())
 	}
 
-	// group release
-	got := cs.ModelsForGroups([]string{"devs"})
-	hasVM := false
-	for _, n := range got {
-		if n == "team-router" {
-			hasVM = true
-		}
+	// role grant on the virtual model
+	if err := cs.SetRoleGrants("role_dev", []ResourceRef{{Type: "virtual_model", ID: vm.ID}}); err != nil {
+		t.Fatal(err)
 	}
-	if !hasVM {
-		t.Fatalf("ModelsForGroups(devs) = %v", got)
+	got := cs.ResolveRoleModels([]string{"role_dev"})
+	if len(got) != 1 || got[0] != "team-router" {
+		t.Fatalf("ResolveRoleModels(role_dev) = %v", got)
 	}
 
 	if err := cs.DeleteVirtualModel(vm.ID); err != nil {
@@ -93,10 +90,10 @@ func TestVirtualModelRoundRobinAndFailover(t *testing.T) {
 	_, p, u := newTestStack(up, nil)
 	cfg := p.config
 	pv := cfg.ListProviders()[0]
-	m1, _ := cfg.AddModel(pv.ID, ModelInput{UpstreamModel: "member-1", PublicName: "rr/one", AllowedGroups: []string{"*"}})
-	m2, _ := cfg.AddModel(pv.ID, ModelInput{UpstreamModel: "member-2", PublicName: "rr/two", AllowedGroups: []string{"*"}})
+	m1, _ := cfg.AddModel(pv.ID, ModelInput{UpstreamModel: "member-1", PublicName: "rr/one"})
+	m2, _ := cfg.AddModel(pv.ID, ModelInput{UpstreamModel: "member-2", PublicName: "rr/two"})
 	if _, err := cfg.AddVirtualModel(VirtualModelInput{
-		PublicName: "team", Members: []string{m1.ID, m2.ID}, AllowedGroups: []string{"*"},
+		PublicName: "team", Members: []string{m1.ID, m2.ID},
 	}); err != nil {
 		t.Fatal(err)
 	}

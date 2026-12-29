@@ -47,16 +47,14 @@ type Model struct {
 	PublicName     string   `json:"public_name"` // unique
 	ProviderID     string   `json:"provider_id"`
 	UpstreamModel  string   `json:"upstream_model"`
-	AllowedGroups  []string `json:"allowed_groups"`
 	Enabled        bool     `json:"enabled"`
 }
 
 // ModelInput is the admin write model for onboarding a model.
 type ModelInput struct {
-	UpstreamModel string   `json:"upstream_model"`
-	PublicName    string   `json:"public_name"` // empty = default slug/upstream_model
-	AllowedGroups []string `json:"allowed_groups"`
-	Enabled       *bool    `json:"enabled"`
+	UpstreamModel string `json:"upstream_model"`
+	PublicName    string `json:"public_name"` // empty = default slug/upstream_model
+	Enabled       *bool  `json:"enabled"`
 }
 
 var (
@@ -76,6 +74,7 @@ type ConfigService struct {
 	virtualModels  map[string]VirtualModel
 	vmByName       map[string]string // virtual public name -> id
 	rrCounters     map[string]int
+	roleGrants     map[string][]ResourceRef
 	db             *sql.DB
 	events         eventstore.Store
 	nextID         int
@@ -122,6 +121,10 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 		db.Close()
 		return nil, fmt.Errorf("proxy: migrate: %w", err)
 	}
+	if _, err := db.Exec(roleGrantSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("proxy: migrate: %w", err)
+	}
 	events, err := eventstore.OpenSqlite(filepath.Join(dir, "proxy_events.db"))
 	if err != nil {
 		db.Close()
@@ -135,6 +138,7 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 		virtualModels: map[string]VirtualModel{},
 		vmByName:      map[string]string{},
 		rrCounters:    map[string]int{},
+		roleGrants:    map[string][]ResourceRef{},
 		db:            db,
 		events:        events,
 	}
@@ -156,6 +160,7 @@ func NewMemoryConfig() *ConfigService {
 		virtualModels: map[string]VirtualModel{},
 		vmByName:      map[string]string{},
 		rrCounters:    map[string]int{},
+		roleGrants:    map[string][]ResourceRef{},
 	}
 }
 
@@ -210,12 +215,11 @@ func (cs *ConfigService) rebuild() error {
 	defer mrows.Close()
 	for mrows.Next() {
 		var m Model
-		var groups []byte
+		var groups []byte // legacy column, no longer used
 		var enabled int
 		if err := mrows.Scan(&m.ID, &m.PublicName, &m.ProviderID, &m.UpstreamModel, &groups, &enabled); err != nil {
 			return err
 		}
-		_ = json.Unmarshal(groups, &m.AllowedGroups)
 		m.Enabled = enabled == 1
 		cs.models[m.ID] = m
 		cs.modelsByName[m.PublicName] = m.ID
@@ -228,16 +232,31 @@ func (cs *ConfigService) rebuild() error {
 	defer vrows.Close()
 	for vrows.Next() {
 		var vm VirtualModel
-		var members, groups []byte
+		var members, groups []byte // groups is a legacy column, no longer used
 		var enabled int
 		if err := vrows.Scan(&vm.ID, &vm.PublicName, &members, &groups, &enabled); err != nil {
 			return err
 		}
 		_ = json.Unmarshal(members, &vm.Members)
-		_ = json.Unmarshal(groups, &vm.AllowedGroups)
 		vm.Enabled = enabled == 1
 		cs.virtualModels[vm.ID] = vm
 		cs.vmByName[vm.PublicName] = vm.ID
+	}
+	vrows.Close()
+	grows, err := cs.db.Query(`SELECT role_id, resources FROM role_grants`)
+	if err != nil {
+		return err
+	}
+	defer grows.Close()
+	for grows.Next() {
+		var roleID string
+		var refs []byte
+		if err := grows.Scan(&roleID, &refs); err != nil {
+			return err
+		}
+		var parsed []ResourceRef
+		_ = json.Unmarshal(refs, &parsed)
+		cs.roleGrants[roleID] = parsed
 	}
 	return nil
 }
@@ -486,7 +505,7 @@ func (cs *ConfigService) DeleteModel(id string) error {
 func (cs *ConfigService) upsertModel(id, providerID, publicName string, in ModelInput, created bool) (Model, error) {
 	m := Model{
 		ID: id, PublicName: publicName, ProviderID: providerID,
-		UpstreamModel: in.UpstreamModel, AllowedGroups: in.AllowedGroups, Enabled: true,
+		UpstreamModel: in.UpstreamModel, Enabled: true,
 	}
 	if in.Enabled != nil {
 		m.Enabled = *in.Enabled
@@ -497,7 +516,7 @@ func (cs *ConfigService) upsertModel(id, providerID, publicName string, in Model
 			enabled = 1
 		}
 		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO models (id, public_name, provider_id, upstream_model, allowed_groups, enabled) VALUES (?, ?, ?, ?, ?, ?)`,
-			m.ID, m.PublicName, m.ProviderID, m.UpstreamModel, marshal(m.AllowedGroups), enabled); err != nil {
+			m.ID, m.PublicName, m.ProviderID, m.UpstreamModel, "[]", enabled); err != nil {
 			return Model{}, err
 		}
 	}
@@ -603,58 +622,9 @@ func (cs *ConfigService) Seed(name, baseURL, apiKey string, models []string) (Pr
 		return Provider{}, err
 	}
 	for _, m := range models {
-		all := []string{"*"}
-		_, _ = cs.AddModel(p.ID, ModelInput{UpstreamModel: m, AllowedGroups: all})
+		_, _ = cs.AddModel(p.ID, ModelInput{UpstreamModel: m})
 	}
 	return p, nil
-}
-
-// ModelsForGroups returns the public names of enabled models released to at
-// least one of the given groups ("*" releases to everyone).
-func (cs *ConfigService) ModelsForGroups(groups []string) []string {
-	cs.mu.RLock()
-	defer cs.mu.RUnlock()
-	set := map[string]bool{}
-	for _, m := range cs.models {
-		if !m.Enabled {
-			continue
-		}
-		for _, g := range m.AllowedGroups {
-			if g == "*" {
-				set[m.PublicName] = true
-				break
-			}
-			for _, ug := range groups {
-				if ug == g {
-					set[m.PublicName] = true
-					break
-				}
-			}
-		}
-	}
-	for _, vm := range cs.virtualModels {
-		if !vm.Enabled {
-			continue
-		}
-		for _, g := range vm.AllowedGroups {
-			if g == "*" {
-				set[vm.PublicName] = true
-				break
-			}
-			for _, ug := range groups {
-				if ug == g {
-					set[vm.PublicName] = true
-					break
-				}
-			}
-		}
-	}
-	out := make([]string, 0, len(set))
-	for n := range set {
-		out = append(out, n)
-	}
-	sort.Strings(out)
-	return out
 }
 
 // --- virtual models (routers) ---
@@ -671,10 +641,9 @@ type VirtualModel struct {
 
 // VirtualModelInput is the admin write model.
 type VirtualModelInput struct {
-	PublicName    string   `json:"public_name"`
-	Members       []string `json:"members"`
-	AllowedGroups []string `json:"allowed_groups"`
-	Enabled       *bool    `json:"enabled"`
+	PublicName string   `json:"public_name"`
+	Members    []string `json:"members"`
+	Enabled    *bool    `json:"enabled"`
 }
 
 var ErrUnknownVirtualModel = errors.New("proxy: unknown virtual model")
@@ -764,7 +733,7 @@ func (cs *ConfigService) DeleteVirtualModel(id string) error {
 func (cs *ConfigService) upsertVirtualModel(id string, in VirtualModelInput, created bool) (VirtualModel, error) {
 	vm := VirtualModel{
 		ID: id, PublicName: strings.TrimSpace(in.PublicName),
-		Members: in.Members, AllowedGroups: in.AllowedGroups, Enabled: true,
+		Members: in.Members, Enabled: true,
 	}
 	if in.Enabled != nil {
 		vm.Enabled = *in.Enabled
@@ -775,7 +744,7 @@ func (cs *ConfigService) upsertVirtualModel(id string, in VirtualModelInput, cre
 			enabled = 1
 		}
 		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO virtual_models (id, public_name, members, allowed_groups, enabled) VALUES (?, ?, ?, ?, ?)`,
-			vm.ID, vm.PublicName, marshal(vm.Members), marshal(vm.AllowedGroups), enabled); err != nil {
+			vm.ID, vm.PublicName, marshal(vm.Members), "[]", enabled); err != nil {
 			return VirtualModel{}, err
 		}
 	}
@@ -840,4 +809,156 @@ func (cs *ConfigService) VirtualModelMembers(vm VirtualModel) []Model {
 	// rotate by start over the resolved (enabled) member list
 	start = start % len(members)
 	return append(append([]Model{}, members[start:]...), members[:start]...)
+}
+
+// --- role grants (role -> resources) ---
+
+// ResourceRef grants a proxy resource to a role. RoleID is an opaque
+// identifier owned by the auth module; the proxy never sees role names or
+// users.
+type ResourceRef struct {
+	Type string `json:"type"` // "provider" | "model" | "virtual_model"
+	ID   string `json:"id"`
+}
+
+// RoleGrant is the resource assignment of one role.
+type RoleGrant struct {
+	RoleID   string       `json:"role_id"`
+	Resources []ResourceRef `json:"resources"`
+}
+
+const roleGrantSchema = `
+CREATE TABLE IF NOT EXISTS role_grants (
+	role_id  TEXT PRIMARY KEY,
+	resources TEXT NOT NULL
+);
+`
+
+// SetRoleGrants replaces the resource assignment of a role.
+func (cs *ConfigService) SetRoleGrants(roleID string, refs []ResourceRef) error {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	for _, ref := range refs {
+		switch ref.Type {
+		case "provider":
+			if _, ok := cs.providers[ref.ID]; !ok {
+				return fmt.Errorf("proxy: unknown provider %q", ref.ID)
+			}
+		case "model":
+			if _, ok := cs.models[ref.ID]; !ok {
+				return fmt.Errorf("proxy: unknown model %q", ref.ID)
+			}
+		case "virtual_model":
+			if _, ok := cs.virtualModels[ref.ID]; !ok {
+				return fmt.Errorf("proxy: unknown virtual model %q", ref.ID)
+			}
+		default:
+			return fmt.Errorf("proxy: unknown resource type %q", ref.Type)
+		}
+	}
+	if cs.db != nil {
+		if len(refs) == 0 {
+			if _, err := cs.db.Exec(`DELETE FROM role_grants WHERE role_id = ?`, roleID); err != nil {
+				return err
+			}
+		} else if _, err := cs.db.Exec(`INSERT OR REPLACE INTO role_grants (role_id, resources) VALUES (?, ?)`,
+			roleID, marshal(refs)); err != nil {
+			return err
+		}
+	}
+	if len(refs) == 0 {
+		delete(cs.roleGrants, roleID)
+	} else {
+		cs.roleGrants[roleID] = refs
+	}
+	return cs.appendEvent("RoleGrantsChanged", "role_grant", roleID, marshal(refs))
+}
+
+// GetRoleGrants returns the resource assignment of a role.
+func (cs *ConfigService) GetRoleGrants(roleID string) (RoleGrant, bool) {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	refs, ok := cs.roleGrants[roleID]
+	return RoleGrant{RoleID: roleID, Resources: refs}, ok
+}
+
+// ListRoleGrants returns all grants.
+func (cs *ConfigService) ListRoleGrants() []RoleGrant {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	out := make([]RoleGrant, 0, len(cs.roleGrants))
+	for roleID, refs := range cs.roleGrants {
+		out = append(out, RoleGrant{RoleID: roleID, Resources: refs})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].RoleID < out[j].RoleID })
+	return out
+}
+
+// ResolveRoleModels returns the public model names a set of roles may use:
+// provider grants cover all enabled models of the provider (including
+// future ones), model and virtual-model grants cover the named resource.
+func (cs *ConfigService) ResolveRoleModels(roleIDs []string) []string {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	set := map[string]bool{}
+	for _, roleID := range roleIDs {
+		refs, ok := cs.roleGrants[roleID]
+		if !ok {
+			continue
+		}
+		for _, ref := range refs {
+			switch ref.Type {
+			case "provider":
+				for _, m := range cs.models {
+					if m.Enabled && m.ProviderID == ref.ID {
+						set[m.PublicName] = true
+					}
+				}
+			case "model":
+				if m, ok := cs.models[ref.ID]; ok && m.Enabled {
+					set[m.PublicName] = true
+				}
+			case "virtual_model":
+				if vm, ok := cs.virtualModels[ref.ID]; ok && vm.Enabled {
+					set[vm.PublicName] = true
+				}
+			}
+		}
+	}
+	out := make([]string, 0, len(set))
+	for n := range set {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// InventoryEntry describes a grantable resource for the admin UI.
+type InventoryEntry struct {
+	Type string `json:"type"` // provider | model | virtual_model
+	ID   string `json:"id"`
+	Name string `json:"name"` // display name
+}
+
+// Inventory lists all grantable resources.
+func (cs *ConfigService) Inventory() []InventoryEntry {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	var out []InventoryEntry
+	for _, p := range cs.providers {
+		out = append(out, InventoryEntry{Type: "provider", ID: p.ID, Name: p.Name})
+	}
+	for _, m := range cs.models {
+		out = append(out, InventoryEntry{Type: "model", ID: m.ID, Name: m.PublicName})
+	}
+	for _, vm := range cs.virtualModels {
+		out = append(out, InventoryEntry{Type: "virtual_model", ID: vm.ID, Name: vm.PublicName + " (Router)"})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Type == out[j].Type {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Type < out[j].Type
+	})
+	return out
 }

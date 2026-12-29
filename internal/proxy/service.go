@@ -70,11 +70,10 @@ func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 		if !auth.HasAuthority(u.Authorities, "model", "use") && !auth.HasAuthority(u.Authorities, "model", "*") {
 			return nil
 		}
-		groups := auth.UserGroups(u)
 		if auth.HasAuthority(u.Authorities, "admin", "*") {
-			groups = append(groups, "*")
+			return cfg.PublicNames()
 		}
-		return cfg.ModelsForGroups(groups)
+		return cfg.ResolveRoleModels(u.RoleIDs)
 	})
 	return s
 }

@@ -59,7 +59,7 @@ func TestProviderLifecycleAndUniqueName(t *testing.T) {
 	}
 }
 
-func TestModelOnboardingAndGroups(t *testing.T) {
+func TestModelOnboardingAndRoleGrants(t *testing.T) {
 	cs := NewMemoryConfig()
 	p, err := cs.AddProvider(ProviderInput{Name: "OpenAI", BaseURL: "https://api.openai.com/v1"})
 	if err != nil {
@@ -67,7 +67,7 @@ func TestModelOnboardingAndGroups(t *testing.T) {
 	}
 
 	// default public name: slug/upstream-model
-	m, err := cs.AddModel(p.ID, ModelInput{UpstreamModel: "gpt-4o", AllowedGroups: []string{"devs"}})
+	m, err := cs.AddModel(p.ID, ModelInput{UpstreamModel: "gpt-4o"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,27 +81,55 @@ func TestModelOnboardingAndGroups(t *testing.T) {
 	}
 
 	// overridden public name
-	m2, err := cs.AddModel(p.ID, ModelInput{UpstreamModel: "gpt-4o-mini", PublicName: "mini", AllowedGroups: []string{"*"}})
+	m2, err := cs.AddModel(p.ID, ModelInput{UpstreamModel: "gpt-4o-mini", PublicName: "mini"})
 	if err != nil || m2.PublicName != "mini" {
 		t.Fatalf("m2 = %+v err=%v", m2, err)
 	}
 
-	// group release: devs sees its own model plus the public "*" model
-	got := cs.ModelsForGroups([]string{"devs"})
+	// role grants: role with a provider grant sees both models, a model
+	// grant covers exactly one model, users without roles see nothing
+	if err := cs.SetRoleGrants("role_full", []ResourceRef{{Type: "provider", ID: p.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.SetRoleGrants("role_mini", []ResourceRef{{Type: "model", ID: m2.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	got := cs.ResolveRoleModels([]string{"role_full"})
 	if len(got) != 2 || got[0] != "mini" || got[1] != "openai/gpt-4o" {
-		t.Fatalf("ModelsForGroups(devs) = %v", got)
+		t.Fatalf("ResolveRoleModels(full) = %v", got)
 	}
-	got = cs.ModelsForGroups([]string{"other"})
+	got = cs.ResolveRoleModels([]string{"role_mini"})
 	if len(got) != 1 || got[0] != "mini" {
-		t.Fatalf("ModelsForGroups(other) = %v", got)
+		t.Fatalf("ResolveRoleModels(mini) = %v", got)
 	}
-	if all := cs.ModelsForGroups(nil); len(all) != 1 || all[0] != "mini" {
-		t.Fatalf("ModelsForGroups(nil) = %v", all)
+	if all := cs.ResolveRoleModels(nil); len(all) != 0 {
+		t.Fatalf("ResolveRoleModels(nil) = %v", all)
+	}
+	// unknown resources are rejected
+	if err := cs.SetRoleGrants("bad", []ResourceRef{{Type: "provider", ID: "prv_999"}}); err == nil {
+		t.Fatal("expected error for unknown provider")
+	}
+	// provider grant covers newly onboarded models automatically
+	m3, err := cs.AddModel(p.ID, ModelInput{UpstreamModel: "gpt-4.1", PublicName: "openai/gpt-4.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = m3
+	got = cs.ResolveRoleModels([]string{"role_full"})
+	if len(got) != 3 {
+		t.Fatalf("provider grant should cover new models: %v", got)
+	}
+	// clearing grants removes access
+	if err := cs.SetRoleGrants("role_mini", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got = cs.ResolveRoleModels([]string{"role_mini"}); len(got) != 0 {
+		t.Fatalf("cleared grant still resolves: %v", got)
 	}
 
 	// enabled filter
 	off := false
-	if _, err := cs.UpdateModel(m2.ID, ModelInput{UpstreamModel: "gpt-4o-mini", PublicName: "mini", AllowedGroups: []string{"*"}, Enabled: &off}); err != nil {
+	if _, err := cs.UpdateModel(m2.ID, ModelInput{UpstreamModel: "gpt-4o-mini", PublicName: "mini", Enabled: &off}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := cs.ModelByPublicName("mini"); ok {
@@ -125,8 +153,8 @@ func TestSeedOnlyIfEmpty(t *testing.T) {
 	if names := cs.PublicNames(); len(names) != 2 || names[0] != "env-default/m1" {
 		t.Fatalf("seeded models = %v", names)
 	}
-	if all := cs.ModelsForGroups(nil); len(all) != 2 {
-		t.Fatalf("seeded models not public = %v", all)
+	if all := cs.PublicNames(); len(all) != 2 {
+		t.Fatalf("seeded models = %v", all)
 	}
 	// second seed is a no-op
 	if _, err := cs.Seed("env2", "https://y/v1", "k", []string{"m3"}); err != nil {
