@@ -1,4 +1,5 @@
 import { LitElement, html, css } from 'lit';
+import { hasAdminAuthority } from '@llmp2/design-system';
 import '@llmp2/design-system';
 class DeveloperApp extends LitElement {
   static properties = {
@@ -178,7 +179,7 @@ class DeveloperApp extends LitElement {
   render() {
     if (!this.ready) return html`<div class="boot"><span class="dot"></span>Session wird geprüft…</div>`;
 
-    const admin = this.user && hasAuthority(this.user.authorities, 'admin', '*');
+    const admin = this.user && hasAdminAuthority(this.user.authorities);
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${!!admin} current="/developer"
         @ll-logout=${() => this.logout()}></ll-nav>
@@ -250,5 +251,5 @@ class DeveloperApp extends LitElement {
   }
 }
 
-import { api, hasAuthority } from './api.js';
+import { api } from './api.js';
 customElements.define('ll-developer-app', DeveloperApp);

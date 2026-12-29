@@ -31,6 +31,9 @@ func TestScopedAuthorities(t *testing.T) {
 	if code := f.do(http.MethodGet, "/api/admin/users", "", nil); code != http.StatusOK {
 		t.Fatalf("user manager list users = %d", code)
 	}
+	if code := f.do(http.MethodGet, "/api/admin/roles", "", nil); code != http.StatusOK {
+		t.Fatalf("user manager list roles = %d", code)
+	}
 	if code := f.do(http.MethodGet, "/api/admin/providers", "", nil); code != http.StatusForbidden {
 		t.Fatalf("user manager list providers = %d", code)
 	}

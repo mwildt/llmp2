@@ -106,7 +106,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/models/{id}", s.requireAuthority("model", "manage", s.handleUpdateModel))
 	s.mux.HandleFunc("DELETE /api/admin/models/{id}", s.requireAuthority("model", "manage", s.handleDeleteModel))
 
-	s.mux.HandleFunc("GET /api/admin/roles", s.requireAuthority("role", "read", s.handleListRoles))
+	s.mux.HandleFunc("GET /api/admin/roles", s.requireAnyAuthority(s.handleListRoles, [2]string{"role", "read"}, [2]string{"user", "manage"}))
 	s.mux.HandleFunc("POST /api/admin/roles", s.requireAuthority("role", "manage", s.handleCreateRole))
 	s.mux.HandleFunc("PUT /api/admin/roles/{id}", s.requireAuthority("role", "manage", s.handleUpdateRole))
 	s.mux.HandleFunc("DELETE /api/admin/roles/{id}", s.requireAuthority("role", "manage", s.handleDeleteRole))
@@ -276,13 +276,21 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request, u auth.
 }
 
 func (s *Server) requireAuthority(resource, action string, fn func(w http.ResponseWriter, r *http.Request, u auth.User)) http.HandlerFunc {
+	return s.requireAnyAuthority(fn, [2]string{resource, action})
+}
+
+func (s *Server) requireAnyAuthority(fn func(w http.ResponseWriter, r *http.Request, u auth.User), authorities ...[2]string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, u, ok := s.session(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		if !auth.HasAuthority(u.Authorities, "admin", "*") && !auth.HasAuthority(u.Authorities, resource, action) {
+		allowed := auth.HasAuthority(u.Authorities, "admin", "*")
+		for _, authority := range authorities {
+			allowed = allowed || auth.HasAuthority(u.Authorities, authority[0], authority[1])
+		}
+		if !allowed {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 			return
 		}

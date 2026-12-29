@@ -1,12 +1,26 @@
 import { LitElement, html, css } from 'lit';
+import { canAdmin, hasAdminAuthority } from '@llmp2/design-system';
 import '@llmp2/design-system';
 import { api } from './api.js';
 
 const KNOWN_AUTHORITIES = [
   'admin:*',
   'user:manage',
+  'provider:read',
+  'provider:manage',
+  'model:read',
+  'model:manage',
   'model:*',
   'model:use',
+  'router:read',
+  'router:manage',
+  'role:read',
+  'role:manage',
+  'price:read',
+  'price:manage',
+  'health:read',
+  'health:manage',
+  'audit:read',
   'key:manage',
   'stats:all',
   'stats:own',
@@ -115,24 +129,41 @@ class AdminApp extends LitElement {
     try {
       this.user = await api('/api/me');
       this.ready = true;
+      const tabs = this.enabledTabs();
+      if (!tabs.some((tab) => tab.id === this.tab) && tabs.length) this.tab = tabs[0].id;
       await this.load();
     } catch {}
   }
 
+  can(resource, action) {
+    return canAdmin(this.user?.authorities, resource, action);
+  }
+
+  enabledTabs() {
+    return [
+      { id: 'users', label: 'Users', resource: 'user', action: 'manage' },
+      { id: 'roles', label: 'Rollen', resource: 'role', action: 'read' },
+      { id: 'providers', label: 'Provider', resource: 'provider', action: 'read' },
+      { id: 'models', label: 'Modelle', resource: 'model', action: 'read' },
+      { id: 'vm', label: 'Router', resource: 'router', action: 'read' },
+      { id: 'prices', label: 'Preise', resource: 'price', action: 'read' },
+      { id: 'audit', label: 'Audit', resource: 'audit', action: 'read' },
+    ].filter((tab) => this.can(tab.resource, tab.action));
+  }
+
   async load() {
-    const jobs = {
-      users: () => api('/api/admin/users').then((v) => (this.users = v)),
-      providers: () => api('/api/admin/providers').then((v) => (this.providers = v)),
-      models: () => api('/api/admin/models').then((v) => (this.models = v)),
-      vms: () => api('/api/admin/virtual-models').then((v) => (this.virtualModels = v)),
-      prices: () => api('/api/admin/prices').then((v) => (this.prices = v)),
-      roles: () => api('/api/admin/roles').then((v) => (this.roles = v)),
-      inventory: () => api('/api/admin/inventory').then((v) => (this.inventory = v)),
-      health: () => api('/api/admin/health').then((v) => (this.health = v)),
-      audit: () => api('/api/admin/audit?limit=50').then((v) => (this.audit = v)),
-    };
+    const jobs = [];
+    if (this.can('user', 'manage')) jobs.push(api('/api/admin/users').then((v) => (this.users = v)));
+    if (this.can('provider', 'read')) jobs.push(api('/api/admin/providers').then((v) => (this.providers = v)));
+    if (this.can('model', 'read')) jobs.push(api('/api/admin/models').then((v) => (this.models = v)));
+    if (this.can('router', 'read')) jobs.push(api('/api/admin/virtual-models').then((v) => (this.virtualModels = v)));
+    if (this.can('price', 'read')) jobs.push(api('/api/admin/prices').then((v) => (this.prices = v)));
+    if (this.can('role', 'read') || this.can('user', 'manage')) jobs.push(api('/api/admin/roles').then((v) => (this.roles = v)));
+    if (this.can('role', 'read')) jobs.push(api('/api/admin/inventory').then((v) => (this.inventory = v)));
+    if (this.can('health', 'read')) jobs.push(api('/api/admin/health').then((v) => (this.health = v)));
+    if (this.can('audit', 'read')) jobs.push(api('/api/admin/audit?limit=50').then((v) => (this.audit = v)));
     this.error = '';
-    await Promise.all(Object.values(jobs).map((j) => j().catch((e) => (this.error = e.message))));
+    await Promise.all(jobs.map((job) => job.catch((e) => (this.error = e.message))));
   }
 
   async logout() {
@@ -432,11 +463,13 @@ class AdminApp extends LitElement {
     if (!this.ready) return html`<div class="boot"><span class="dot"></span>Session wird geprüft…</div>`;
 
     const tab = (id, label) => html`<button active=${this.tab === id ? '' : undefined} @click=${() => (this.tab = id)}>${label}</button>`;
+    const tabs = this.enabledTabs();
     return html`
-      <ll-nav email=${this.user?.email || ''} ?isAdmin=${true} current="/admin"
+      <ll-nav email=${this.user?.email || ''} ?isAdmin=${hasAdminAuthority(this.user?.authorities)} current="/admin"
         @ll-logout=${() => this.logout()}></ll-nav>
-      <div class="tabs">${tab('users', 'Users')}${tab('roles', 'Rollen')}${tab('providers', 'Provider')}${tab('models', 'Modelle')}${tab('vm', 'Router')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
+      <div class="tabs">${tabs.map((entry) => tab(entry.id, entry.label))}</div>
       <div class="content">
+        ${!tabs.length ? html`<p class="muted">Keine administrativen Rechte vorhanden.</p>` : ''}
         ${this.error ? html`<div class="error">${this.error}</div>` : ''}
         ${this.tab === 'users' ? this.renderUsers() : ''}
         ${this.tab === 'roles' ? this.renderRoles() : ''}

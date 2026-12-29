@@ -10,10 +10,9 @@ import (
 
 // Config holds all runtime configuration for the llmp2 binary.
 type Config struct {
-	ListenAddr    string // HTTP listen address
-	SessionSecret string // HMAC secret for session tokens; must be set in production
-	DataDir       string // directory for persistent stores
-	RootCAFile    string
+	ListenAddr string // HTTP listen address
+	DataDir    string // directory for persistent stores
+	RootCAFile string
 
 	// Bootstrap admin (local-db provider): created on start if no user exists.
 	AdminEmail    string
@@ -65,7 +64,6 @@ func FromEnv() Config {
 	}
 	return Config{
 		ListenAddr:            envOr("LLMP2_LISTEN_ADDR", ":8080"),
-		SessionSecret:         envOr("LLMP2_SESSION_SECRET", "dev-secret-change-me"),
 		DataDir:               envOr("LLMP2_DATA_DIR", "./data"),
 		RootCAFile:            envOr("LLMP2_ROOT_CA_FILE", ""),
 		AdminEmail:            envOr("LLMP2_ADMIN_EMAIL", "admin@localhost"),
