@@ -8,9 +8,9 @@ import (
 // throttle keeps sliding-window counters for rate limiting (RPM/TPM). Limits
 // of 0 mean unlimited. Counters are in-memory; window is one minute.
 type throttle struct {
-	mu      sync.Mutex
-	hits    map[string][]time.Time
-	tokens  map[string][]tokenHit
+	mu     sync.Mutex
+	hits   map[string][]time.Time
+	tokens map[string][]tokenHit
 }
 
 type tokenHit struct {
