@@ -8,6 +8,7 @@ import (
 	"github.com/mwildt/llmp2/internal/auth"
 	"github.com/mwildt/llmp2/internal/core/config"
 	"github.com/mwildt/llmp2/internal/core/events"
+	"github.com/mwildt/llmp2/internal/core/tlsconfig"
 	"github.com/mwildt/llmp2/internal/httpapi"
 	"github.com/mwildt/llmp2/internal/proxy"
 	"github.com/mwildt/llmp2/internal/stats"
@@ -16,6 +17,10 @@ import (
 func main() {
 	cfg := config.FromEnv()
 	bus := events.NewMemoryBus()
+	rootCAs, err := tlsconfig.LoadRootCAs(cfg.RootCAFile)
+	if err != nil {
+		log.Fatalf("root CA: %v", err)
+	}
 
 	authStore, err := auth.OpenSqliteStore(cfg.DataDir)
 	if err != nil {
@@ -26,6 +31,13 @@ func main() {
 	switch cfg.AuthProvider {
 	case "local":
 	case "ldap":
+		ldapRootCAs := rootCAs
+		if cfg.LDAPCAFile != "" {
+			ldapRootCAs, err = tlsconfig.LoadRootCAs(cfg.RootCAFile, cfg.LDAPCAFile)
+			if err != nil {
+				log.Fatalf("ldap root CA: %v", err)
+			}
+		}
 		ldapProvider, err := auth.NewLDAPProvider(auth.LDAPConfig{
 			URL:               cfg.LDAPURL,
 			BindDN:            cfg.LDAPBindDN,
@@ -37,7 +49,7 @@ func main() {
 			GroupMode:         cfg.LDAPGroupMode,
 			RoleMappings:      cfg.LDAPRoleMappings,
 			AuthorityMappings: cfg.LDAPAuthorityMappings,
-			CAFile:            cfg.LDAPCAFile,
+			RootCAs:           ldapRootCAs,
 			StartTLS:          cfg.LDAPStartTLS,
 			TLSSkipVerify:     cfg.LDAPTLSSkipVerify,
 		}, authStore)
@@ -62,7 +74,7 @@ func main() {
 			log.Fatalf("seed provider: %v", err)
 		}
 	}
-	proxySvc := proxy.NewService(authSvc, bus, proxyCfg)
+	proxySvc := proxy.NewServiceWithRootCAs(authSvc, bus, proxyCfg, rootCAs)
 	statsSvc := stats.NewService(bus, cfg.DataDir)
 	defer statsSvc.Close()
 

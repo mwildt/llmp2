@@ -17,6 +17,38 @@ Env-Seed gesetzt werden (`LLMP2_UPSTREAM_BASE_URL`/`_API_KEY`/`_MODELS`).
 - Bootstrap-Admin: `admin@localhost` / `admin` (überschreibbar via `LLMP2_ADMIN_EMAIL`/`LLMP2_ADMIN_PASSWORD`)
 - Kein Default-Provider: Provider (Name, Kürzel, Base-URL, Auth-Key) und Modelle werden per Admin-API/-App angelegt; der Env-Seed ist optional
 
+## Container (Scratch)
+
+```bash
+make image
+docker volume create llmp2-data
+docker run --rm \
+  --publish 127.0.0.1:8080:8080 \
+  --volume llmp2-data:/data \
+  --env LLMP2_SESSION_SECRET=replace-with-a-long-random-secret \
+  llmp2:latest
+```
+
+Das Image basiert auf `scratch` und enthält das statische Binary, die Web-Assets und
+ein System-CA-Bundle. Es läuft als UID/GID `65532`; `/data` muss als Volume beschreibbar
+gemountet werden. Im Image gelten `LLMP2_DATA_DIR=/data` und `LLMP2_WEB_DIR=/web`.
+
+Eine eigene Root-CA im PEM-Format wird zusätzlich zu den System-CAs für ausgehendes
+HTTPS zu Model-Providern sowie für LDAPS und StartTLS verwendet:
+
+```bash
+docker run --rm \
+  --publish 127.0.0.1:8080:8080 \
+  --volume llmp2-data:/data \
+  --volume "$PWD/root-ca.pem:/certs/root-ca.pem:ro" \
+  --env LLMP2_SESSION_SECRET=replace-with-a-long-random-secret \
+  --env LLMP2_ROOT_CA_FILE=/certs/root-ca.pem \
+  llmp2:latest
+```
+
+`LLMP2_LDAP_CA_FILE` kann weiterhin eine zusätzliche CA ausschließlich für LDAP
+konfigurieren; beide CA-Dateien werden dann kombiniert.
+
 ## API
 
 | Route | Zweck |
@@ -53,7 +85,8 @@ curl http://localhost:8080/v1/chat/completions \
 |---|---|---|
 | `LLMP2_LISTEN_ADDR` | `:8080` | Listen-Adresse |
 | `LLMP2_SESSION_SECRET` | dev | Session-Secret (prod setzen!) |
-| `LLMP2_DATA_DIR` | `./data` | Datenverzeichnis |
+| `LLMP2_DATA_DIR` | `./data` | Datenverzeichnis (`/data` im Container) |
+| `LLMP2_ROOT_CA_FILE` | System-CA | Zusätzliche Root-CA (PEM) für ausgehendes HTTPS und LDAP-TLS |
 | `LLMP2_ADMIN_EMAIL` / `LLMP2_ADMIN_PASSWORD` | `admin@localhost`/`admin` | Bootstrap-Admin |
 | `LLMP2_AUTH_PROVIDER` | `local` | Identity-Provider: `local` oder `ldap` |
 | `LLMP2_LDAP_URL` | – | LDAP-URL (`ldaps://…` oder `ldap://` + StartTLS) |
@@ -65,13 +98,13 @@ curl http://localhost:8080/v1/chat/completions \
 | `LLMP2_LDAP_GROUP_MODE` | `memberOf` | Gruppenauflösung: `memberOf` oder `member` (Gruppensuche) |
 | `LLMP2_LDAP_ROLE_MAPPINGS` | – | `<gruppen-dn>=<rolle>`-Paare, `;`-getrennt (Split am letzten `=`); unbekannte Rollen werden mit Warn-Log übersprungen |
 | `LLMP2_LDAP_AUTHORITY_MAPPINGS` | – | `<gruppen-dn>=<authority>`-Paare, `;`-getrennt, z.B. `admin:*` |
-| `LLMP2_LDAP_CA_FILE` | System-CA | Eigene CA für die Zertifikatsprüfung |
+| `LLMP2_LDAP_CA_FILE` | – | Zusätzliche CA nur für LDAP; kombinierbar mit `LLMP2_ROOT_CA_FILE` |
 | `LLMP2_LDAP_START_TLS` | `false` | StartTLS am `ldap://`-Port |
 | `LLMP2_LDAP_TLS_SKIP_VERIFY` | `false` | Zertifikatsprüfung aus (nur Dev!) |
 | `LLMP2_UPSTREAM_BASE_URL` | – | Optionaler Env-Seed: Provider-Base-URL (leer = kein Seed) |
 | `LLMP2_UPSTREAM_API_KEY` | – | Optionaler Env-Seed: Auth-Key |
 | `LLMP2_UPSTREAM_MODELS` | – | Optionaler Env-Seed: kommagetrennte Upstream-Modellliste |
-| `LLMP2_WEB_DIR` | `./web` | Web-Root mit `apps/`, `vendor/`, `packages/` (kein Build-Schritt) |
+| `LLMP2_WEB_DIR` | `./web` | Web-Root mit `apps/`, `vendor/`, `packages/` (`/web` im Container, kein Build-Schritt) |
 
 ### LDAP-Login (AUTH-8)
 
