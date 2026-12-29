@@ -24,30 +24,30 @@ type Provider struct {
 	Name      string `json:"name"` // unique
 	Slug      string `json:"slug"` // kuerzel, basis for default model names
 	BaseURL   string `json:"base_url"`
-	Enabled   bool     `json:"enabled"`
-	RPM       int      `json:"rpm"` // per-provider requests-per-minute limit, 0 = unlimited
-	APIKeySet bool     `json:"api_key_set"`
+	Enabled   bool   `json:"enabled"`
+	RPM       int    `json:"rpm"` // per-provider requests-per-minute limit, 0 = unlimited
+	APIKeySet bool   `json:"api_key_set"`
 }
 
 // ProviderInput is the admin write model. APIKey nil keeps the stored secret.
 type ProviderInput struct {
-	Name    string   `json:"name"`
-	Slug    string   `json:"slug"`
-	BaseURL string   `json:"base_url"`
-	Enabled *bool    `json:"enabled"`
-	RPM     int      `json:"rpm"`
-	APIKey  *string  `json:"api_key"`
+	Name    string  `json:"name"`
+	Slug    string  `json:"slug"`
+	BaseURL string  `json:"base_url"`
+	Enabled *bool   `json:"enabled"`
+	RPM     int     `json:"rpm"`
+	APIKey  *string `json:"api_key"`
 }
 
 // Model is an onboarded model of a provider. UpstreamModel is sent to the
 // provider; PublicName is what clients request (default slug/upstream-model).
 // AllowedGroups releases the model to user groups ("*" = all users).
 type Model struct {
-	ID             string   `json:"id"`
-	PublicName     string   `json:"public_name"` // unique
-	ProviderID     string   `json:"provider_id"`
-	UpstreamModel  string   `json:"upstream_model"`
-	Enabled        bool     `json:"enabled"`
+	ID            string `json:"id"`
+	PublicName    string `json:"public_name"` // unique
+	ProviderID    string `json:"provider_id"`
+	UpstreamModel string `json:"upstream_model"`
+	Enabled       bool   `json:"enabled"`
 }
 
 // ModelInput is the admin write model for onboarding a model.
@@ -58,26 +58,26 @@ type ModelInput struct {
 }
 
 var (
-	ErrUnknownProvider  = errors.New("proxy: unknown provider")
-	ErrDuplicateName    = errors.New("proxy: name already exists")
-	ErrUnknownModel     = errors.New("proxy: unknown model")
+	ErrUnknownProvider = errors.New("proxy: unknown provider")
+	ErrDuplicateName   = errors.New("proxy: name already exists")
+	ErrUnknownModel    = errors.New("proxy: unknown model")
 )
 
 // ConfigService manages provider and model configuration, event-sourced with
 // secrets in a separate mutable table. Changes are effective immediately.
 type ConfigService struct {
-	mu             sync.RWMutex
-	providers      map[string]Provider
-	secrets        map[string]string
-	models         map[string]Model // by id
-	modelsByName   map[string]string // public name -> id
-	virtualModels  map[string]VirtualModel
-	vmByName       map[string]string // virtual public name -> id
-	rrCounters     map[string]int
-	roleGrants     map[string][]ResourceRef
-	db             *sql.DB
-	events         eventstore.Store
-	nextID         int
+	mu            sync.RWMutex
+	providers     map[string]Provider
+	secrets       map[string]string
+	models        map[string]Model  // by id
+	modelsByName  map[string]string // public name -> id
+	virtualModels map[string]VirtualModel
+	vmByName      map[string]string // virtual public name -> id
+	rrCounters    map[string]int
+	roleGrants    map[string][]ResourceRef
+	db            *sql.DB
+	events        eventstore.Store
+	nextID        int
 }
 
 const proxyStateSchema = `
@@ -122,6 +122,10 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 		return nil, fmt.Errorf("proxy: migrate: %w", err)
 	}
 	if _, err := db.Exec(roleGrantSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("proxy: migrate: %w", err)
+	}
+	if _, err := db.Exec(healthSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("proxy: migrate: %w", err)
 	}
@@ -823,7 +827,7 @@ type ResourceRef struct {
 
 // RoleGrant is the resource assignment of one role.
 type RoleGrant struct {
-	RoleID   string       `json:"role_id"`
+	RoleID    string        `json:"role_id"`
 	Resources []ResourceRef `json:"resources"`
 }
 
@@ -960,5 +964,51 @@ func (cs *ConfigService) Inventory() []InventoryEntry {
 		}
 		return out[i].Type < out[j].Type
 	})
+	return out
+}
+
+// healthSchema persists the last known health status per model so a restart
+// does not lose it (counters start fresh, the status is re-evaluated quickly).
+const healthSchema = `
+CREATE TABLE IF NOT EXISTS health_projection (
+	model_id  TEXT PRIMARY KEY,
+	status    TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+`
+
+// SaveHealthProjection persists a health transition and appends the event.
+func (cs *ConfigService) SaveHealthProjection(modelID string, status HealthStatus, at time.Time) {
+	payload := marshal(HealthChange{ModelID: modelID, To: status, At: at})
+	_ = cs.appendEvent("ModelHealthChanged", "model_health", modelID, payload)
+	if cs.db == nil {
+		return
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	_, _ = cs.db.Exec(`INSERT OR REPLACE INTO health_projection (model_id, status, updated_at) VALUES (?, ?, ?)`,
+		modelID, string(status), at.UTC().Format(time.RFC3339))
+}
+
+// LoadHealthProjection returns the persisted health statuses per model.
+func (cs *ConfigService) LoadHealthProjection() map[string]HealthStatus {
+	out := map[string]HealthStatus{}
+	if cs.db == nil {
+		return out
+	}
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	rows, err := cs.db.Query(`SELECT model_id, status FROM health_projection`)
+	if err != nil {
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			continue
+		}
+		out[id] = HealthStatus(status)
+	}
 	return out
 }

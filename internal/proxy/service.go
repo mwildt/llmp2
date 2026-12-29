@@ -5,12 +5,12 @@ package proxy
 import (
 	"bytes"
 	"context"
-	"errors"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"sort"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -20,20 +20,20 @@ import (
 
 // UsageEvent is the fire-and-forget event emitted per proxied request.
 type UsageEvent struct {
-	KeyID             string    `json:"key_id"`
-	UserID            string    `json:"user_id"`
-	Email             string    `json:"email"`
-	Model             string    `json:"model"`         // public model name
-	ProviderID        string    `json:"provider_id"`
-	ProviderName      string    `json:"provider_name"`
-	UpstreamModel     string    `json:"upstream_model"` // real model at the provider
-	PromptTokens      int64     `json:"prompt_tokens"`
-	CompletionTokens  int64     `json:"completion_tokens"`
-	TotalTokens       int64     `json:"total_tokens"`
-	LatencyMS         int64     `json:"latency_ms"`
-	Status            int       `json:"status"`
-	Stream            bool      `json:"stream"`
-	Timestamp         time.Time `json:"timestamp"`
+	KeyID            string    `json:"key_id"`
+	UserID           string    `json:"user_id"`
+	Email            string    `json:"email"`
+	Model            string    `json:"model"` // public model name
+	ProviderID       string    `json:"provider_id"`
+	ProviderName     string    `json:"provider_name"`
+	UpstreamModel    string    `json:"upstream_model"` // real model at the provider
+	PromptTokens     int64     `json:"prompt_tokens"`
+	CompletionTokens int64     `json:"completion_tokens"`
+	TotalTokens      int64     `json:"total_tokens"`
+	LatencyMS        int64     `json:"latency_ms"`
+	Status           int       `json:"status"`
+	Stream           bool      `json:"stream"`
+	Timestamp        time.Time `json:"timestamp"`
 }
 
 const UsageEventName = "usage.requested"
@@ -44,13 +44,17 @@ const StatusClientClosedRequest = 499
 
 // Service is the chat-proxy module.
 type Service struct {
-	auth    *auth.Service
-	bus     events.Bus
-	client  *http.Client
-	config  *ConfigService
-	limiter *throttle
+	auth     *auth.Service
+	bus      events.Bus
+	client   *http.Client
+	config   *ConfigService
+	limiter  *throttle
+	health   *HealthTracker
 	sessions sessionChecker
 }
+
+// ModelHealthEventName is published on every health status transition.
+const ModelHealthEventName = "model.health_changed"
 
 type sessionChecker interface {
 	SessionUser(token string) (auth.Session, auth.User, error)
@@ -64,6 +68,15 @@ func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 		client:  &http.Client{Timeout: 5 * time.Minute},
 		config:  cfg,
 		limiter: newThrottle(),
+		health:  NewHealthTracker(HealthOptions{}),
+	}
+	s.health.OnChange(func(ch HealthChange) {
+		payload, _ := json.Marshal(ch)
+		s.bus.Publish(events.Event{Name: ModelHealthEventName, Payload: payload})
+		cfg.SaveHealthProjection(ch.ModelID, ch.To, ch.At)
+	})
+	for modelID, status := range cfg.LoadHealthProjection() {
+		s.health.Seed(modelID, status, time.Now().UTC())
 	}
 	// Capability registry: tell auth which models exist and who may use them.
 	a.SetModelCatalog(func(u auth.User) []string {
@@ -80,6 +93,9 @@ func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 
 // Config exposes the upstream configuration (admin).
 func (s *Service) Config() *ConfigService { return s.config }
+
+// Health returns the model health tracker.
+func (s *Service) Health() *HealthTracker { return s.health }
 
 // Models returns the public model names available for a key context.
 func (s *Service) Models(ctx auth.KeyContext) []string {
@@ -241,13 +257,19 @@ func (s *Service) dispatch(ctx context.Context, candidates []Model, body []byte)
 		}
 		resp, err := s.upstream(ctx, provider, reqBody)
 		if err != nil {
+			s.health.Record(m.ID, true)
 			lastErr = err
 			continue
 		}
-		if retryable(resp.StatusCode) && i < maxDispatchAttempts-1 && i < len(candidates)-1 {
-			resp.Body.Close()
-			lastErr = fmt.Errorf("proxy: upstream responded with %d", resp.StatusCode)
-			continue
+		if retryable(resp.StatusCode) {
+			s.health.Record(m.ID, true)
+			if i < maxDispatchAttempts-1 && i < len(candidates)-1 {
+				resp.Body.Close()
+				lastErr = fmt.Errorf("proxy: upstream responded with %d", resp.StatusCode)
+				continue
+			}
+		} else {
+			s.health.Record(m.ID, false)
 		}
 		return resp, m, nil
 	}
@@ -321,8 +343,8 @@ func (s *Service) emitWithUsage(ctx auth.KeyContext, provider Provider, model Mo
 		UserID:        ctx.Owner.ID,
 		Email:         ctx.Owner.Email,
 		Model:         model.PublicName,
-		ProviderID:     provider.ID,
-		ProviderName:   provider.Name,
+		ProviderID:    provider.ID,
+		ProviderName:  provider.Name,
 		UpstreamModel: model.UpstreamModel,
 		LatencyMS:     latency,
 		Status:        status,
@@ -362,7 +384,6 @@ func writeError(w http.ResponseWriter, status int, code, msg string) {
 func (s *Service) KeyFromRequest(r *http.Request) (auth.KeyContext, error) {
 	return s.auth.CheckKey(auth.SanitizeBearer(r.Header.Get("Authorization")))
 }
-
 
 // RemoteModel is an entry of a provider's /models listing.
 type RemoteModel struct {
