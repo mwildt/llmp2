@@ -10,6 +10,8 @@ class LoginApp extends LitElement {
     error: { type: String },
     busy: { type: Boolean },
   };
+    ready: { type: Boolean },
+
 
   static styles = css`
     :host { display: block; min-height: 100vh; background: var(--ll-bg); }
@@ -19,11 +21,19 @@ class LoginApp extends LitElement {
     .info { margin-top: 1.5rem; color: var(--ll-text-muted); font-size: 0.85rem; line-height: 1.6; }
     .info a { color: var(--ll-primary); }
     .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
+    .boot { display: flex; align-items: center; justify-content: center; gap: 0.75rem;
+      min-height: 100vh; color: var(--ll-text-muted); font-size: 0.9rem; }
+    .boot .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--ll-primary);
+      animation: ll-pulse 1s ease-in-out infinite; }
+    @keyframes ll-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
   `;
 
   connectedCallback() {
     super.connectedCallback();
-    api('/api/me').then((u) => (this.user = u)).catch(() => {});
+    api('/api/me')
+      .then((u) => (this.user = u))
+      .catch(() => {})
+      .finally(() => (this.ready = true));
   }
 
   async login(e) {
@@ -49,6 +59,8 @@ class LoginApp extends LitElement {
   }
 
   render() {
+    if (!this.ready) return html`<div class="boot"><span class="dot"></span>Session wird geprüft…</div>`;
+
     const admin = this.user && hasAuthority(this.user.authorities, 'admin', '*');
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${!!admin} current="/"

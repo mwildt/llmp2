@@ -15,6 +15,8 @@ class DeveloperApp extends LitElement {
     testOutput: { type: String },
     error: { type: String },
   };
+    ready: { type: Boolean },
+
 
   static styles = css`
     :host { display: block; min-height: 100vh; background: var(--ll-bg); }
@@ -29,12 +31,18 @@ class DeveloperApp extends LitElement {
       padding: 0.75rem; min-height: 3rem; white-space: pre-wrap; font-size: 0.9rem; margin-top: 0.75rem; }
     .error { color: var(--ll-danger); font-size: 0.85rem; margin-top: 0.5rem; }
     .muted { color: var(--ll-text-muted); font-size: 0.85rem; }
+    .boot { display: flex; align-items: center; justify-content: center; gap: 0.75rem;
+      min-height: 100vh; color: var(--ll-text-muted); font-size: 0.9rem; }
+    .boot .dot { width: 0.6rem; height: 0.6rem; border-radius: 50%; background: var(--ll-primary);
+      animation: ll-pulse 1s ease-in-out infinite; }
+    @keyframes ll-pulse { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
   `;
 
   async connectedCallback() {
     super.connectedCallback();
     try {
       this.user = await api('/api/me');
+      this.ready = true;
       await this.refreshKeys();
       await this.refreshModels();
     } catch {}
@@ -129,6 +137,8 @@ class DeveloperApp extends LitElement {
   }
 
   render() {
+    if (!this.ready) return html`<div class="boot"><span class="dot"></span>Session wird geprüft…</div>`;
+
     const admin = this.user && hasAuthority(this.user.authorities, 'admin', '*');
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${!!admin} current="/developer"
