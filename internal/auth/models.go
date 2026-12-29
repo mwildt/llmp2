@@ -113,11 +113,12 @@ func UserGroups(u User) []string {
 	return out
 }
 
-// Role is a named membership set (e.g. "Projekt_x", "Entwickler"). The auth
+// Role is a named membership and authority set (e.g. "Projekt_x"). Resource
 // module intentionally knows nothing about models, providers or virtual
 // models – resource grants live in the proxy module, keyed by RoleID.
 type Role struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"` // unique
-	CreatedAt time.Time `json:"created_at"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"` // unique
+	Authorities []string  `json:"authorities"`
+	CreatedAt   time.Time `json:"created_at"`
 }

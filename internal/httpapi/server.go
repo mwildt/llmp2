@@ -383,13 +383,14 @@ func (s *Server) handleListRoles(w http.ResponseWriter, _ *http.Request, _ auth.
 
 func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request, actor auth.User) {
 	var req struct {
-		Name string `json:"name"`
+		Name        string   `json:"name"`
+		Authorities []string `json:"authorities"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
 		return
 	}
-	role, err := s.auth.CreateRole(req.Name)
+	role, err := s.auth.CreateRole(req.Name, req.Authorities)
 	if err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -401,13 +402,14 @@ func (s *Server) handleCreateRole(w http.ResponseWriter, r *http.Request, actor 
 func (s *Server) handleUpdateRole(w http.ResponseWriter, r *http.Request, actor auth.User) {
 	id := r.PathValue("id")
 	var req struct {
-		Name string `json:"name"`
+		Name        string   `json:"name"`
+		Authorities []string `json:"authorities"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Name) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "name required"})
 		return
 	}
-	role, err := s.auth.UpdateRole(id, req.Name)
+	role, err := s.auth.UpdateRole(id, req.Name, req.Authorities)
 	if err != nil {
 		if errors.Is(err, auth.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})

@@ -148,6 +148,7 @@ func (s *Service) SessionUser(token string) (Session, User, error) {
 	if !ok {
 		return Session{}, User{}, ErrInvalidCredentials
 	}
+	u.Authorities = s.EffectiveAuthorities(u)
 	return sess, u, nil
 }
 
@@ -242,6 +243,7 @@ func (s *Service) CheckKey(plaintext string) (KeyContext, error) {
 	if !ok {
 		return KeyContext{}, ErrInvalidCredentials
 	}
+	owner.Authorities = s.EffectiveAuthorities(owner)
 	allowed := k.ModelWhitelist
 	if len(allowed) == 0 {
 		allowed = s.ownerAllowedModels(owner)
@@ -349,22 +351,23 @@ func SanitizeBearer(v string) string {
 // --- roles (named membership sets; no resource references here) ---
 
 // CreateRole creates a role. Names must be unique.
-func (s *Service) CreateRole(name string) (Role, error) {
+func (s *Service) CreateRole(name string, authorities []string) (Role, error) {
 	if strings.TrimSpace(name) == "" {
 		return Role{}, fmt.Errorf("auth: role name required")
 	}
 	if _, exists := s.store.GetRoleByName(name); exists {
 		return Role{}, fmt.Errorf("auth: role %q already exists", name)
 	}
-	r := Role{ID: newID("role"), Name: name, CreatedAt: time.Now().UTC()}
+	r := Role{ID: newID("role"), Name: name, Authorities: authorities, CreatedAt: time.Now().UTC()}
 	if err := s.store.SaveRole(r); err != nil {
 		return Role{}, err
 	}
+	s.invalidateKeyCache()
 	return r, nil
 }
 
-// UpdateRole renames a role.
-func (s *Service) UpdateRole(id, name string) (Role, error) {
+// UpdateRole renames a role and replaces its authorities.
+func (s *Service) UpdateRole(id, name string, authorities []string) (Role, error) {
 	r, ok := s.store.GetRole(id)
 	if !ok {
 		return Role{}, ErrNotFound
@@ -376,11 +379,28 @@ func (s *Service) UpdateRole(id, name string) (Role, error) {
 		return Role{}, fmt.Errorf("auth: role %q already exists", name)
 	}
 	r.Name = name
+	r.Authorities = authorities
 	if err := s.store.SaveRole(r); err != nil {
 		return Role{}, err
 	}
 	s.invalidateKeyCache()
 	return r, nil
+}
+
+// EffectiveAuthorities merges the authorities granted via the user's roles
+// into the user's own authorities.
+func (s *Service) EffectiveAuthorities(u User) []string {
+	out := append([]string{}, u.Authorities...)
+	for _, rid := range u.RoleIDs {
+		if r, ok := s.store.GetRole(rid); ok {
+			for _, a := range r.Authorities {
+				if !contains(out, a) {
+					out = append(out, a)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // DeleteRole removes a role and strips it from all users.

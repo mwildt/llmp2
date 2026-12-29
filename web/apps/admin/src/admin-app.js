@@ -2,6 +2,22 @@ import { LitElement, html, css } from 'lit';
 import '@llmp2/design-system';
 import { api } from './api.js';
 
+const KNOWN_AUTHORITIES = [
+  'admin:*',
+  'user:manage',
+  'model:*',
+  'model:use',
+  'key:manage',
+  'stats:all',
+  'stats:own',
+];
+
+function toggleInList(list, value) {
+  const out = new Set(list || []);
+  if (out.has(value)) out.delete(value); else out.add(value);
+  return [...out];
+}
+
 class AdminApp extends LitElement {
   static properties = {
     user: { type: Object },
@@ -31,6 +47,9 @@ class AdminApp extends LitElement {
     newRole: { type: Object },
     grantsRole: { type: String }, // rollen-id, deren grants gerade editiert werden
     grantsDraft: { type: Object }, // { "type:id": true }
+    userRolesEdit: { type: Object }, // { userId, draft: { roleId: true } }
+    authoritiesRole: { type: String }, // rollen-id, deren authorities gerade editiert werden
+    authoritiesDraft: { type: Array },
     health: { type: Array },
   };
     ready: { type: Boolean },
@@ -84,6 +103,9 @@ class AdminApp extends LitElement {
     this.newRole = {};
     this.grantsRole = '';
     this.grantsDraft = {};
+    this.userRolesEdit = null;
+    this.authoritiesRole = '';
+    this.authoritiesDraft = [];
     this.health = [];
   }
 
@@ -148,7 +170,10 @@ class AdminApp extends LitElement {
   async createRole(e) {
     e.preventDefault();
     try {
-      await api('/api/admin/roles', { method: 'POST', body: JSON.stringify({ name: this.newRole.name }) });
+      await api('/api/admin/roles', { method: 'POST', body: JSON.stringify({
+        name: this.newRole.name,
+        authorities: this.newRole.authorities || [],
+      }) });
       this.newRole = {};
       await this.load();
     } catch (err) { this.error = err.message; }
@@ -158,7 +183,34 @@ class AdminApp extends LitElement {
     if (!confirm(`Rolle ${r.name} löschen? Sie wird aus allen Usern entfernt.`)) return;
     await api('/api/admin/roles/' + r.id, { method: 'DELETE' }).catch(() => {});
     if (this.grantsRole === r.id) { this.grantsRole = ''; }
+    if (this.authoritiesRole === r.id) { this.authoritiesRole = ''; }
     await this.load();
+  }
+
+  toggleRoleAuthorityInDraft(auth) {
+    this.newRole = { ...this.newRole, authorities: toggleInList(this.newRole.authorities, auth) };
+  }
+
+  async editRoleAuthorities(r) {
+    if (this.authoritiesRole === r.id) { this.authoritiesRole = ''; return; }
+    this.authoritiesDraft = [...(r.authorities || [])];
+    this.authoritiesRole = r.id;
+  }
+
+  toggleRoleAuthority(auth) {
+    this.authoritiesDraft = toggleInList(this.authoritiesDraft, auth);
+  }
+
+  async saveRoleAuthorities() {
+    const r = (this.roles || []).find((x) => x.id === this.authoritiesRole);
+    if (!r) { this.authoritiesRole = ''; return; }
+    try {
+      await api('/api/admin/roles/' + r.id, { method: 'PUT', body: JSON.stringify({
+        name: r.name, authorities: this.authoritiesDraft,
+      }) });
+      this.authoritiesRole = '';
+      await this.load();
+    } catch (err) { this.error = err.message; }
   }
 
   roleNames(user) {
@@ -166,16 +218,24 @@ class AdminApp extends LitElement {
   }
 
   async setUserRoles(u) {
-    const val = prompt('Rollen (kommagetrennt, z.B. Projekt_x, Entwickler):', this.roleNames(u).join(', '));
-    if (val === null) return;
-    const names = val.split(',').map((x) => x.trim()).filter(Boolean);
-    const ids = [];
-    for (const n of names) {
-      const r = (this.roles || []).find((x) => x.name === n);
-      if (!r) { this.error = `Unbekannte Rolle: ${n}`; await this.load(); return; }
-      ids.push(r.id);
-    }
-    await api('/api/admin/users/' + u.id + '/roles', { method: 'PUT', body: JSON.stringify({ role_ids: ids }) }).catch(() => {});
+    if (this.userRolesEdit?.userId === u.id) { this.userRolesEdit = null; return; }
+    const draft = {};
+    for (const rid of u.role_ids || []) draft[rid] = true;
+    this.userRolesEdit = { userId: u.id, draft: { ...draft } };
+  }
+
+  toggleUserRole(rid) {
+    if (!this.userRolesEdit) return;
+    const draft = { ...this.userRolesEdit.draft };
+    if (draft[rid]) delete draft[rid]; else draft[rid] = true;
+    this.userRolesEdit = { ...this.userRolesEdit, draft };
+  }
+
+  async saveUserRoles() {
+    if (!this.userRolesEdit) return;
+    const ids = Object.keys(this.userRolesEdit.draft).filter((k) => this.userRolesEdit.draft[k]);
+    await api('/api/admin/users/' + this.userRolesEdit.userId + '/roles', { method: 'PUT', body: JSON.stringify({ role_ids: ids }) }).catch((e) => (this.error = e.message));
+    this.userRolesEdit = null;
     await this.load();
   }
 
@@ -410,6 +470,21 @@ class AdminApp extends LitElement {
               <ll-button type="danger" @ll-click=${() => this.deleteUser(u)}>Löschen</ll-button>`,
           }))}>
         </ll-table>
+        ${this.userRolesEdit ? html`
+        <ll-card heading="Rollen für ${(this.users || []).find((u) => u.id === this.userRolesEdit.userId)?.email}">
+          <form @submit=${(e) => { e.preventDefault(); this.saveUserRoles(); }}>
+            ${(this.roles || []).map((r) => html`<label style="display:block;margin-bottom:0.35rem">
+              <input type="checkbox" style="margin-right:0.5rem"
+                .checked=${!!this.userRolesEdit.draft[r.id]}
+                @change=${() => this.toggleUserRole(r.id)} />
+              ${r.name}
+            </label>`)}
+            <div class="card-actions">
+              <ll-button type="danger" @ll-click=${() => (this.userRolesEdit = null)}>Abbrechen</ll-button>
+              <ll-button type="primary" submit>Speichern</ll-button>
+            </div>
+          </form>
+        </ll-card>` : ''}
       </ll-card>
     `;
   }
@@ -422,20 +497,46 @@ class AdminApp extends LitElement {
       <ll-card heading="Rolle anlegen">
         <form class="inline" @submit=${this.createRole}>
           <ll-input label="Name (z.B. Projekt_x, Entwickler)" @ll-input=${(e) => (this.newRole = { ...this.newRole, name: e.detail })}></ll-input>
+          <div>
+            <label class="muted" style="display:block;margin-bottom:0.35rem">Authorities</label>
+            ${KNOWN_AUTHORITIES.map((a) => html`<label style="display:block;margin-bottom:0.35rem">
+              <input type="checkbox" style="margin-right:0.5rem"
+                .checked=${(this.newRole.authorities || []).includes(a)}
+                @change=${() => this.toggleRoleAuthorityInDraft(a)} />
+              ${a}
+            </label>`)}
+          </div>
           <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
       </ll-card>
       <ll-card heading="Rollen">
         <ll-table
-          .columns=${[{ key: 'name', label: 'Name' }, { key: 'actions', label: '' }]}
+          .columns=${[{ key: 'name', label: 'Name' }, { key: 'authorities', label: 'Authorities' }, { key: 'actions', label: '' }]}
           .rows=${(this.roles || []).map((r) => ({
             name: r.name,
-            actions: html`<ll-button @ll-click=${() => this.editGrants(r)}>Freigaben</ll-button>
+            authorities: (r.authorities || []).join(', ') || '–',
+            actions: html`<ll-button @ll-click=${() => this.editRoleAuthorities(r)}>Rechte</ll-button>
+              <ll-button @ll-click=${() => this.editGrants(r)}>Freigaben</ll-button>
               <ll-button type="danger" @ll-click=${() => this.deleteRole(r)}>Löschen</ll-button>`,
           }))}>
         </ll-table>
-        <p class="muted">Rollen sind reine Namen. Welches Modell, welcher Provider oder Router einer Rolle gehört, wird über „Freigaben“ gepflegt.</p>
+        <p class="muted">Rollen sind Namen mit Authorities. Welches Modell, welcher Provider oder Router einer Rolle gehört, wird über „Freigaben“ gepflegt.</p>
       </ll-card>
+      ${this.authoritiesRole ? html`
+      <ll-card heading="Authorities für ${(this.roles || []).find((r) => r.id === this.authoritiesRole)?.name}">
+        <form @submit=${(e) => { e.preventDefault(); this.saveRoleAuthorities(); }}>
+          ${KNOWN_AUTHORITIES.map((a) => html`<label style="display:block;margin-bottom:0.35rem">
+            <input type="checkbox" style="margin-right:0.5rem"
+              .checked=${this.authoritiesDraft.includes(a)}
+              @change=${() => this.toggleRoleAuthority(a)} />
+            ${a}
+          </label>`)}
+          <div class="card-actions">
+            <ll-button type="danger" @ll-click=${() => (this.authoritiesRole = '')}>Abbrechen</ll-button>
+            <ll-button type="primary" submit>Speichern</ll-button>
+          </div>
+        </form>
+      </ll-card>` : ''}
       ${this.grantsRole ? html`
       <ll-card heading="Freigaben für ${(this.roles || []).find((r) => r.id === this.grantsRole)?.name}">
         <form @submit=${this.saveGrants}>
