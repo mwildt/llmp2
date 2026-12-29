@@ -1017,16 +1017,16 @@ CREATE TABLE IF NOT EXISTS health_projection (
 `
 
 // SaveHealthProjection persists a health transition and appends the event.
-func (cs *ConfigService) SaveHealthProjection(modelID string, status HealthStatus, at time.Time) {
-	payload := marshal(HealthChange{ModelID: modelID, To: status, At: at})
-	_ = cs.appendEvent("ModelHealthChanged", "model_health", modelID, payload)
+func (cs *ConfigService) SaveHealthProjection(change HealthChange) {
+	payload := marshal(change)
+	_ = cs.appendEvent("ModelHealthChanged", "model_health", change.ModelID, payload)
 	if cs.db == nil {
 		return
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	_, _ = cs.db.Exec(`INSERT OR REPLACE INTO health_projection (model_id, status, updated_at) VALUES (?, ?, ?)`,
-		modelID, string(status), at.UTC().Format(time.RFC3339))
+		change.ModelID, string(change.To), change.At.UTC().Format(time.RFC3339))
 }
 
 // LoadHealthProjection returns the persisted health statuses per model.

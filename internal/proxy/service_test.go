@@ -66,10 +66,19 @@ func TestForwardSSE(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":")
+		_, _ = io.WriteString(w, "7,\"total_tokens\":12}}\n\n")
 		_, _ = io.WriteString(w, "data: [DONE]\n\n")
 	}))
 	defer up.Close()
 	_, p, u := newTestStack(up, []string{"m1"})
+	usageEvents := make(chan UsageEvent, 1)
+	p.bus.Subscribe(UsageEventName, func(ev events.Event) {
+		var usage UsageEvent
+		if json.Unmarshal(ev.Payload, &usage) == nil {
+			usageEvents <- usage
+		}
+	})
 
 	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
 	body, _ := json.Marshal(map[string]any{"model": "m1", "stream": true})
@@ -89,6 +98,20 @@ func TestForwardSSE(t *testing.T) {
 	}
 	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
 		t.Fatalf("content type = %q", ct)
+	}
+	if !strings.Contains(w.Body.String(), `"total_tokens":12`) {
+		t.Fatalf("usage chunk was changed: %q", w.Body.String())
+	}
+	select {
+	case usage := <-usageEvents:
+		if usage.PromptTokens != 5 || usage.CompletionTokens != 7 || usage.TotalTokens != 12 {
+			t.Fatalf("usage event = %+v", usage)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no usage event emitted")
+	}
+	if tokens := p.limiter.tokensUsed("key:" + ctx.Key.ID); tokens != 12 {
+		t.Fatalf("TPM tokens = %d, want 12", tokens)
 	}
 }
 

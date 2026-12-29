@@ -66,7 +66,11 @@ func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
 	return NewServiceWithRootCAs(a, bus, cfg, nil)
 }
 
-func NewServiceWithRootCAs(a *auth.Service, bus events.Bus, cfg *ConfigService, rootCAs *x509.CertPool) *Service {
+func NewServiceWithRootCAs(a *auth.Service, bus events.Bus, cfg *ConfigService, rootCAs *x509.CertPool, options ...HealthOptions) *Service {
+	var healthOptions HealthOptions
+	if len(options) > 0 {
+		healthOptions = options[0]
+	}
 	client := &http.Client{Timeout: 5 * time.Minute}
 	if rootCAs != nil {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -84,13 +88,13 @@ func NewServiceWithRootCAs(a *auth.Service, bus events.Bus, cfg *ConfigService, 
 		client:  client,
 		config:  cfg,
 		limiter: newThrottle(),
-		health:  NewHealthTracker(HealthOptions{}),
+		health:  NewHealthTracker(healthOptions),
 	}
 	cfg.OnChange(a.InvalidateKeyCache)
 	s.health.OnChange(func(ch HealthChange) {
 		payload, _ := json.Marshal(ch)
 		s.bus.Publish(events.Event{Name: ModelHealthEventName, Payload: payload})
-		cfg.SaveHealthProjection(ch.ModelID, ch.To, ch.At)
+		cfg.SaveHealthProjection(ch)
 	})
 	for modelID, status := range cfg.LoadHealthProjection() {
 		s.health.Seed(modelID, status, time.Now().UTC())
@@ -191,13 +195,22 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 	w.Header().Del("Content-Length")
 	w.WriteHeader(up.StatusCode)
 
-	usage := extractUsage(up, req.Stream)
+	var usage usagePayload
+	var tracker *sseUsageTracker
+	if strings.HasPrefix(up.Header.Get("Content-Type"), "text/event-stream") {
+		tracker = &sseUsageTracker{}
+	} else {
+		usage = extractUsage(up)
+	}
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
 	clientGone := false
 	for {
 		n, readErr := up.Body.Read(buf)
 		if n > 0 {
+			if tracker != nil {
+				tracker.Write(buf[:n])
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				clientGone = true
 				break
@@ -209,6 +222,9 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 		if readErr != nil {
 			break
 		}
+	}
+	if tracker != nil {
+		usage = tracker.Finish()
 	}
 	status := up.StatusCode
 	if clientGone || r.Context().Err() != nil {
@@ -288,41 +304,56 @@ func (s *Service) dispatch(ctx context.Context, candidates []Model, body []byte)
 		if i >= maxDispatchAttempts {
 			break
 		}
-		if !s.health.AllowRoute(m.ID) {
+		allowed, probe := s.health.AcquireRoute(m.ID)
+		if !allowed {
 			skippedDown++
 			lastErr = errAllDown
 			continue
 		}
+		probeActive := probe
+		cancelProbe := func() {
+			if probeActive {
+				s.health.CancelProbe(m.ID)
+				probeActive = false
+			}
+		}
+		record := func(failure bool) {
+			s.health.Record(m.ID, failure)
+			probeActive = false
+		}
 		lastModel = m
 		provider, ok := s.config.GetProvider(m.ProviderID)
 		if !ok || !provider.Enabled {
+			cancelProbe()
 			lastErr = fmt.Errorf("proxy: provider for model %s unavailable", m.PublicName)
 			continue
 		}
 		if !s.limiter.allowRequest("prv:"+provider.ID, provider.RPM) {
+			cancelProbe()
 			lastErr = errProviderThrottled
 			continue
 		}
 		reqBody, err := rewriteModel(body, m)
 		if err != nil {
+			cancelProbe()
 			lastErr = err
 			continue
 		}
 		resp, err := s.upstream(ctx, provider, reqBody)
 		if err != nil {
-			s.health.Record(m.ID, true)
+			record(true)
 			lastErr = err
 			continue
 		}
 		if retryable(resp.StatusCode) {
-			s.health.Record(m.ID, true)
+			record(true)
 			if i < maxDispatchAttempts-1 && i < len(candidates)-1 {
 				resp.Body.Close()
 				lastErr = fmt.Errorf("proxy: upstream responded with %d", resp.StatusCode)
 				continue
 			}
 		} else {
-			s.health.Record(m.ID, false)
+			record(false)
 		}
 		return resp, m, nil
 	}
@@ -373,7 +404,7 @@ type usagePayload struct {
 	} `json:"usage"`
 }
 
-func extractUsage(up *http.Response, isStream bool) usagePayload {
+func extractUsage(up *http.Response) usagePayload {
 	var u usagePayload
 	if up.StatusCode != http.StatusOK {
 		return u
@@ -388,8 +419,59 @@ func extractUsage(up *http.Response, isStream bool) usagePayload {
 	_ = json.Unmarshal(raw, &u)
 	// Rewrite the body for the passthrough below.
 	up.Body = io.NopCloser(bytes.NewReader(raw))
-	_ = isStream
 	return u
+}
+
+type sseUsageTracker struct {
+	buffer string
+	data   []string
+	usage  usagePayload
+}
+
+func (t *sseUsageTracker) Write(p []byte) {
+	t.buffer += string(p)
+	for {
+		line, rest, ok := strings.Cut(t.buffer, "\n")
+		if !ok {
+			return
+		}
+		t.buffer = rest
+		t.consumeLine(strings.TrimSuffix(line, "\r"))
+	}
+}
+
+func (t *sseUsageTracker) Finish() usagePayload {
+	if t.buffer != "" {
+		t.consumeLine(strings.TrimSuffix(t.buffer, "\r"))
+		t.buffer = ""
+	}
+	t.consumeEvent()
+	return t.usage
+}
+
+func (t *sseUsageTracker) consumeLine(line string) {
+	if line == "" {
+		t.consumeEvent()
+		return
+	}
+	if data, ok := strings.CutPrefix(line, "data:"); ok {
+		t.data = append(t.data, strings.TrimSpace(data))
+	}
+}
+
+func (t *sseUsageTracker) consumeEvent() {
+	if len(t.data) == 0 {
+		return
+	}
+	payload := strings.Join(t.data, "\n")
+	t.data = nil
+	if payload == "[DONE]" {
+		return
+	}
+	var candidate usagePayload
+	if json.Unmarshal([]byte(payload), &candidate) == nil && candidate.Usage != nil {
+		t.usage = candidate
+	}
 }
 
 func (s *Service) emitWithUsage(ctx auth.KeyContext, provider Provider, model Model, stream bool, u usagePayload, start time.Time, status int) {

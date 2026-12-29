@@ -49,6 +49,12 @@ type Config struct {
 	UsageRetention time.Duration
 	AuditRetention time.Duration
 	EventRetention time.Duration
+
+	HealthWindow          int
+	HealthFailsDown       int
+	HealthFailRate        float64
+	HealthSuccessesStable int
+	HealthCooldown        time.Duration
 }
 
 // FromEnv builds a Config from environment variables with defaults.
@@ -85,6 +91,11 @@ func FromEnv() Config {
 		UsageRetention:        envDuration("LLMP2_USAGE_RETENTION", 30*24*time.Hour),
 		AuditRetention:        envDuration("LLMP2_AUDIT_RETENTION", 90*24*time.Hour),
 		EventRetention:        envDuration("LLMP2_EVENT_RETENTION", 90*24*time.Hour),
+		HealthWindow:          envInt("LLMP2_HEALTH_WINDOW", 20),
+		HealthFailsDown:       envInt("LLMP2_HEALTH_FAILS_DOWN", 5),
+		HealthFailRate:        envFloat("LLMP2_HEALTH_FAIL_RATE", 0.3),
+		HealthSuccessesStable: envInt("LLMP2_HEALTH_SUCCESSES_STABLE", 10),
+		HealthCooldown:        envDuration("LLMP2_HEALTH_COOLDOWN", 30*time.Second),
 	}
 }
 
@@ -166,6 +177,15 @@ func splitComma(s string) []string {
 	return append(parts, cur)
 }
 
+func envFloat(key string, def float64) float64 {
+	if value := os.Getenv(key); value != "" {
+		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	return def
+}
+
 func envDuration(key string, def time.Duration) time.Duration {
 	if value := os.Getenv(key); value != "" {
 		if parsed, err := time.ParseDuration(value); err == nil && parsed >= 0 {
@@ -178,7 +198,7 @@ func envDuration(key string, def time.Duration) time.Duration {
 // envInt is kept for future numeric settings.
 func envInt(key string, def int) int {
 	if v := os.Getenv(key); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
 			return n
 		}
 	}

@@ -80,7 +80,13 @@ func main() {
 		}
 	}
 	proxyCfg.Events().SetRetention(cfg.EventRetention)
-	proxySvc := proxy.NewServiceWithRootCAs(authSvc, bus, proxyCfg, rootCAs)
+	proxySvc := proxy.NewServiceWithRootCAs(authSvc, bus, proxyCfg, rootCAs, proxy.HealthOptions{
+		Window:           cfg.HealthWindow,
+		FailsDown:        cfg.HealthFailsDown,
+		UnstableFailRate: cfg.HealthFailRate,
+		SuccessesStable:  cfg.HealthSuccessesStable,
+		Cooldown:         cfg.HealthCooldown,
+	})
 	statsSvc := stats.NewService(bus, cfg.DataDir, stats.Options{
 		UsageRetention: cfg.UsageRetention,
 		AuditRetention: cfg.AuditRetention,
