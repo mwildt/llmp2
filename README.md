@@ -32,6 +32,7 @@ Env-Seed gesetzt werden (`LLMP2_UPSTREAM_BASE_URL`/`_API_KEY`/`_MODELS`).
 | `GET/POST/PUT/DELETE /api/admin/roles`, `GET/PUT /api/admin/roles/{id}/grants`, `GET /api/admin/inventory`, `PUT /api/admin/users/{id}/roles` | Rollen (nur Name) + Ressourcen-Freigabe (provider/modell/router) je Rolle; Rollen-Zuweisung je User |
 | `GET/PUT /api/admin/prices/{model}` | Preis/Token je Modell (Kosten-Tracking) |
 | `GET/POST/PUT/DELETE /api/admin/virtual-models` | Router: virtuelle Modelle mit Round-Robin + Failover (max. 3 Versuche) |
+| `GET /api/admin/health`, `POST /api/admin/models/{id}/health/reset` | Modell-Health (stable/unstable/down) inkl. manuellem Reset |
 | `GET /api/admin/audit?limit=` | Audit-Trail |
 | `POST /v1/chat/completions` | OpenAI-kompatibler Chat (Bearer API-Key, SSE-fähig) |
 | `GET /v1/models` | für den Key erlaubte Modelle |

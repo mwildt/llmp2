@@ -123,9 +123,9 @@ zurückkommen, damit der Status nicht einfriert.
 | `LLMP2_HEALTH_SUCCESSES_STABLE` | 10 | Erfolge → stable |
 | `LLMP2_HEALTH_COOLDOWN` | 30s | Half-Open Cooldown nach down |
 
-## 7. Reihenfolge
+## 7. Reihenfolge / Umsetzungsstand
 
-1. HEALTH-1 (Tracker + Events + Tests) – unabhängig, kein Verhalten geändert.
-2. HEALTH-2 (API + UI) – rein additiv.
-3. HEALTH-3 (Routing) – Verhaltensänderung, separat testbar.
-4. HEALTH-4 optional.
+1. ✅ HEALTH-1 (Tracker + Events + Tests) – umgesetzt.
+2. ✅ HEALTH-2 (API + UI) – umgesetzt.
+3. ✅ HEALTH-3 (Routing) – umgesetzt.
+4. ⏳ HEALTH-4 (Synthetische Probes) – optional, offen.
