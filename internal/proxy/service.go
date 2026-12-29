@@ -157,6 +157,11 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 			s.emit(ctx, s.providerOf(used), used, req.Stream, start, http.StatusTooManyRequests)
 			return
 		}
+		if errors.Is(err, errAllDown) {
+			writeError(w, http.StatusServiceUnavailable, "model_unavailable", "all candidate models for "+req.Model+" are down")
+			s.emit(ctx, s.providerOf(used), used, req.Stream, start, http.StatusServiceUnavailable)
+			return
+		}
 		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
 		s.emit(ctx, s.providerOf(used), used, req.Stream, start, http.StatusBadGateway)
 		return
@@ -229,16 +234,47 @@ func (s *Service) providerOf(m Model) Provider {
 	return p
 }
 
-// dispatch tries the candidate models in order (round-robin start) and fails
-// over on transport errors and retryable upstream responses (429, 5xx), with
-// at most maxDispatchAttempts attempts. Provider RPM limits are enforced per
-// candidate; a throttled provider counts as an attempt and fails over.
+// errAllDown signals that every candidate is down and outside its
+// half-open cooldown, so no probe may be routed.
+var errAllDown = errors.New("proxy: all candidate models are down")
+
+// rankCandidates orders models by health (stable before unstable); down
+// models keep their relative position so the half-open probe can pick them
+// once the cooldown has expired.
+func (s *Service) rankCandidates(candidates []Model) []Model {
+	rank := func(m Model) int {
+		switch s.health.Status(m.ID) {
+		case StatusUnstable:
+			return 1
+		case StatusDown:
+			return 2
+		}
+		return 0
+	}
+	out := append([]Model{}, candidates...)
+	sort.SliceStable(out, func(i, j int) bool { return rank(out[i]) < rank(out[j]) })
+	return out
+}
+
+// dispatch tries the candidate models in order (health-ranked: stable before
+// unstable; down is skipped unless its half-open cooldown expired and the
+// request doubles as recovery probe) and fails over on transport errors and
+// retryable upstream responses (429, 5xx), with at most maxDispatchAttempts
+// attempts. Provider RPM limits are enforced per candidate; a throttled
+// provider counts as an attempt and fails over.
 func (s *Service) dispatch(ctx context.Context, candidates []Model, body []byte) (*http.Response, Model, error) {
+	candidates = s.rankCandidates(candidates)
 	var lastModel Model
 	var lastErr error
+	skippedDown := 0
 	for i, m := range candidates {
 		if i >= maxDispatchAttempts {
 			break
+		}
+		if !s.health.AllowRoute(m.ID) {
+			skippedDown++
+			lastErr = errAllDown
+			continue
 		}
 		lastModel = m
 		provider, ok := s.config.GetProvider(m.ProviderID)
@@ -275,6 +311,9 @@ func (s *Service) dispatch(ctx context.Context, candidates []Model, body []byte)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("proxy: no usable member")
+	}
+	if errors.Is(lastErr, errAllDown) && skippedDown == len(candidates) {
+		return nil, lastModel, errAllDown
 	}
 	return nil, lastModel, lastErr
 }

@@ -581,8 +581,7 @@ class AdminApp extends LitElement {
             members: (vm.members || []).map((mid) => {
               const m = (this.models || []).find((x) => x.id === mid);
               const h = this.healthOf(mid);
-              const badge = html`<span class="badge ${(h?.status) || 'stable'}">${(h?.status) || 'stable'}</span>`;
-              return (m ? m.public_name : mid) + ' ' + '(' + ((h?.status) || 'stable') + ')';
+              return (m ? m.public_name : mid) + ' (' + ((h?.status) || 'stable') + ')';
             }).join(', '),
             status: vm.enabled ? 'aktiv' : 'deaktiviert',
             actions: html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>`,

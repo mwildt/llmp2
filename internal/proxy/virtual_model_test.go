@@ -135,3 +135,82 @@ func TestVirtualModelRoundRobinAndFailover(t *testing.T) {
 		t.Fatalf("models = %v", models)
 	}
 }
+
+// TestHealthAwareRouting verifies that dispatch skips down members, prefers
+// stable over unstable ones and answers 503 when all members are down.
+func TestHealthAwareRouting(t *testing.T) {
+	called := make(chan string, 16)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		model, _ := req["model"].(string)
+		called <- model
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"ok","choices":[]}`))
+	}))
+	defer up.Close()
+
+	_, p, u := newTestStack(up, nil)
+	cfg := p.config
+	pv := cfg.ListProviders()[0]
+	m1, _ := cfg.AddModel(pv.ID, ModelInput{UpstreamModel: "h-one", PublicName: "h/one"})
+	m2, _ := cfg.AddModel(pv.ID, ModelInput{UpstreamModel: "h-two", PublicName: "h/two"})
+	if _, err := cfg.AddVirtualModel(VirtualModelInput{
+		PublicName: "h-team", Members: []string{m1.ID, m2.ID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, plaintext, _ := p.auth.CreateAPIKey(*u, "k", nil, 0, 0, nil)
+
+	doRequest := func() int {
+		body, _ := json.Marshal(map[string]any{"model": "h-team"})
+		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+		req.Header.Set("Authorization", "Bearer "+plaintext)
+		ctx, _ := p.KeyFromRequest(req)
+		w := httptest.NewRecorder()
+		p.Forward(w, req, ctx, body)
+		return w.Code
+	}
+
+	// member-1 unstable, member-2 stable -> member-2 must win the ranking
+	p.health.Record(m1.ID, true)
+	p.health.Record(m1.ID, true)
+	if got := p.health.Status(m1.ID); got != StatusUnstable {
+		t.Fatalf("m1 = %s, want unstable", got)
+	}
+	if code := doRequest(); code != http.StatusOK {
+		t.Fatalf("request = %d", code)
+	}
+	if next := <-called; next != "h-two" {
+		t.Fatalf("call = %s, want h-two (stable preferred)", next)
+	}
+
+	// both down -> 503 model_unavailable, kein upstream-call
+	p.health.Record(m1.ID, true)
+	p.health.Record(m1.ID, true)
+	p.health.Record(m1.ID, true)
+	p.health.Record(m2.ID, true)
+	for i := 0; i < 5; i++ {
+		p.health.Record(m2.ID, true)
+	}
+	if got := p.health.Status(m1.ID); got != StatusDown {
+		t.Fatalf("m1 = %s, want down", got)
+	}
+	if got := p.health.Status(m2.ID); got != StatusDown {
+		t.Fatalf("m2 = %s, want down", got)
+	}
+	w := httptest.NewRecorder()
+	body, _ := json.Marshal(map[string]any{"model": "h-team"})
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+plaintext)
+	ctx, _ := p.KeyFromRequest(req)
+	p.Forward(w, req, ctx, body)
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("code = %d, want 503", w.Code)
+	}
+	select {
+	case m := <-called:
+		t.Fatalf("unexpected upstream call to %s while all down", m)
+	default:
+	}
+}
