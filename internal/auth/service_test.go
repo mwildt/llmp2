@@ -111,3 +111,37 @@ func TestInvalidLogin(t *testing.T) {
 		t.Fatal("expected error")
 	}
 }
+
+func TestRoleAuthorities(t *testing.T) {
+	svc := NewService(NewMemoryStore())
+	_ = svc.EnsureBootstrapAdmin("a@x", "pw")
+
+	r, err := svc.CreateRole("Entwickler", []string{"model:use", "stats:own"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := svc.ListRoles()[0]
+	if len(got.Authorities) != 2 {
+		t.Fatalf("role authorities not persisted: %+v", got)
+	}
+	r, err = svc.UpdateRole(r.ID, "Entwickler", []string{"model:*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	u, err := svc.CreateUser("max@x.de", "pw2", []string{"key:manage"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err = svc.SetUserRoles(u.ID, []string{r.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eff := svc.EffectiveAuthorities(u)
+	if !HasAuthority(eff, "model", "use") || !HasAuthority(eff, "key", "manage") {
+		t.Fatalf("expected merged authorities, got %v", eff)
+	}
+	if HasAuthority(eff, "stats", "own") {
+		t.Fatalf("stale authority after role update: %v", eff)
+	}
+}

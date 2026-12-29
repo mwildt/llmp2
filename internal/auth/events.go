@@ -80,5 +80,6 @@ const (
 
 // RoleCreatedPayload is the payload of EvRoleCreated and EvRoleChanged.
 type RoleCreatedPayload struct {
-	Name string `json:"name"`
+	Name        string   `json:"name"`
+	Authorities []string `json:"authorities"`
 }
