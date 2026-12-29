@@ -1,7 +1,5 @@
 import { LitElement, html, css } from 'lit';
 import '@llmp2/design-system';
-import { api, hasAuthority } from './api.js';
-
 class LoginApp extends LitElement {
   static properties = {
     email: { type: String },
@@ -9,8 +7,9 @@ class LoginApp extends LitElement {
     user: { type: Object },
     error: { type: String },
     busy: { type: Boolean },
-  };
     ready: { type: Boolean },
+  };
+
 
 
   static styles = css`
@@ -31,9 +30,9 @@ class LoginApp extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     api('/api/me')
-      .then((u) => (this.user = u))
-      .catch(() => {})
-      .finally(() => (this.ready = true));
+        .then((u) => (this.user = u))
+        .catch(() => {})
+        .finally(() => (this.ready = true));
   }
 
   async login(e) {
@@ -67,7 +66,7 @@ class LoginApp extends LitElement {
         @ll-logout=${() => this.logout()}></ll-nav>
       <div class="page">
         ${this.user
-          ? html`<ll-card heading="Angemeldet">
+        ? html`<ll-card heading="Angemeldet">
               <p>Du bist als <strong>${this.user.email}</strong> angemeldet.</p>
               <div class="chips">
                 ${(this.user.authorities || []).slice(0, 12).map((a) => html`<ll-badge>${a}</ll-badge>`)}
@@ -79,7 +78,7 @@ class LoginApp extends LitElement {
                 <a href="/usage">Usage</a>
               </div>
             </ll-card>`
-          : html`<ll-card heading="Anmelden">
+        : html`<ll-card heading="Anmelden">
               <form @submit=${this.login}>
                 <ll-input label="E-Mail" value=${this.email || ''}
                   @ll-input=${(e) => (this.email = e.detail)}></ll-input>
@@ -93,4 +92,6 @@ class LoginApp extends LitElement {
     `;
   }
 }
+
+import { api, hasAuthority } from './api.js';
 customElements.define('ll-login-app', LoginApp);

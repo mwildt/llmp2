@@ -1,0 +1,51 @@
+POST http://localhost:8080/v1/chat/completions
+Authorization: sk-llmp2-b4e2b6db-cf6dcfb8932a02646b9b5a023abf775b6de92804
+Content-Type: application/json
+
+{
+  "model": "v-mod-1",
+  "stream": false,
+
+  "messages": [
+    {
+      "role": "user",
+      "content": "asdasdas"
+    }
+  ]
+}
+
+###
+POST http://localhost:8080/v1/chat/completions
+Authorization: sk-llmp2-f796acc5-d94de40b5855ac863607a87da0478e3b3c1929f5
+Content-Type: application/json
+
+{
+  "model": "mis-glm-5-3",
+  "stream": false,
+
+  "messages": [
+    {
+      "role": "user",
+      "content": "asdasdas"
+    }
+  ]
+}
+
+
+
+###
+POST http://localhost:8080/v1/chat/completions
+Authorization: sk-llmp2-f796acc5-d94de40b5855ac863607a87da0478e3b3c1929f5
+Content-Type: application/json
+
+{
+  "model": "mistral-5-flash",
+  "stream": false,
+
+  "messages": [
+    {
+      "role": "user",
+      "content": "asdasdas"
+    }
+  ]
+}
