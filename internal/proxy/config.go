@@ -78,6 +78,7 @@ type ConfigService struct {
 	db            *sql.DB
 	events        eventstore.Store
 	nextID        int
+	onChange      func()
 }
 
 const proxyStateSchema = `
@@ -175,6 +176,18 @@ func (cs *ConfigService) Close() error {
 	}
 	cs.events.Close() //nolint:errcheck
 	return cs.db.Close()
+}
+
+func (cs *ConfigService) OnChange(fn func()) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.onChange = fn
+}
+
+func (cs *ConfigService) changed() {
+	if cs.onChange != nil {
+		cs.onChange()
+	}
 }
 
 func (cs *ConfigService) rebuild() error {
@@ -875,7 +888,11 @@ func (cs *ConfigService) SetRoleGrants(roleID string, refs []ResourceRef) error 
 	} else {
 		cs.roleGrants[roleID] = refs
 	}
-	return cs.appendEvent("RoleGrantsChanged", "role_grant", roleID, marshal(refs))
+	if err := cs.appendEvent("RoleGrantsChanged", "role_grant", roleID, marshal(refs)); err != nil {
+		return err
+	}
+	cs.changed()
+	return nil
 }
 
 // GetRoleGrants returns the resource assignment of a role.

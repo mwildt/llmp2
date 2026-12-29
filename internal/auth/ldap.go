@@ -56,6 +56,9 @@ func NewLDAPProvider(cfg LDAPConfig, store Store) (*LDAPProvider, error) {
 	if cfg.BindDN == "" {
 		return nil, errors.New("auth: ldap bind dn required")
 	}
+	if cfg.BindPassword == "" {
+		return nil, errors.New("auth: ldap bind password required")
+	}
 	if cfg.BaseDN == "" {
 		return nil, errors.New("auth: ldap base dn required")
 	}

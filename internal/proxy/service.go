@@ -87,6 +87,7 @@ func NewServiceWithRootCAs(a *auth.Service, bus events.Bus, cfg *ConfigService, 
 		limiter: newThrottle(),
 		health:  NewHealthTracker(HealthOptions{}),
 	}
+	cfg.OnChange(a.InvalidateKeyCache)
 	s.health.OnChange(func(ch HealthChange) {
 		payload, _ := json.Marshal(ch)
 		s.bus.Publish(events.Event{Name: ModelHealthEventName, Payload: payload})
