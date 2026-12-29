@@ -204,3 +204,33 @@ Felder in Events anonymisiert werden, damit DSGVO-Anforderungen erfüllt sind.
 ### OPS-4: Audit-Trail
 Als Admin möchte ich sicherheitsrelevante Events (Login, Key-Erstellung/Revocation,
 Rollenänderungen) als Audit-Events aufgezeichnet sehen.
+
+## Modell-Health (stable / unstable / down)
+
+### HEALTH-1: Health-Tracker (umgesetzt)
+Als Betreiber möchte ich, dass jeder Request-Outcome den Modell-Status
+aktualisiert, damit Ausfälle erkannt werden.
+- Akzeptanz: 2 Fehler in Folge oder ≥ 30 % Fehlerquote im 20er-Fenster →
+  unstable; 5 Fehler in Folge → down; half-open Probe nach 30 s Cooldown
+  (Erfolg → unstable, nie direkt stable); unstable → stable nach 10 Erfolgen
+  in Folge; 499/Client-Cancel zählen nicht; Übergänge als `model.health_changed`
+  auf dem Bus, im Event-Store und in `health_projection` (SQLite) persistiert.
+
+### HEALTH-2: Status-API + Admin-UI (umgesetzt)
+Als Admin möchte ich den Status aller Modelle sehen und zurücksetzen können.
+- Akzeptanz: `GET /api/admin/health` (Status, Quote, Zähler, letzter Wechsel),
+  `POST /api/admin/models/{id}/health/reset` (Audit-Event); Badges in der
+  Modell-Tabelle und je Router-Mitglied in der Admin-SPA.
+
+### HEALTH-3: Statusbewusstes Routing (umgesetzt)
+Als Nutzer möchte ich, dass möglichst gesunde Modelle bedienen und `down`-
+Modelle übersprungen werden.
+- Akzeptanz: Dispatch priorisiert stable vor unstable, überspringt down
+  (Half-Open-Probe ausgenommen); alle Kandidaten down → 503
+  `model_unavailable`; Failover (max. 3 Versuche) bleibt.
+
+### HEALTH-4: Synthetische Probes (optional, offen)
+Als Betreiber möchte ich, dass auch Modelle ohne Traffic aus `down`
+zurückkommen, damit der Status nicht einfriert.
+- Akzeptanz: Timer pro `down`-Modell (default 60 s) sendet minimale
+  Chat-Anfrage; Ergebnis fließt in denselben Tracker.
