@@ -177,7 +177,7 @@ func splitComma(s string) []string {
 
 func envFloat(key string, def float64) float64 {
 	if value := os.Getenv(key); value != "" {
-		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed > 0 {
+		if parsed, err := strconv.ParseFloat(value, 64); err == nil && parsed > 0 && parsed <= 1 {
 			return parsed
 		}
 	}

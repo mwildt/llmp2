@@ -26,4 +26,8 @@ func TestHealthDefaultsAndEnv(t *testing.T) {
 	if cfg.HealthWindow != 20 || cfg.HealthFailRate != 0.3 || cfg.HealthCooldown != 30*time.Second {
 		t.Fatalf("invalid health env = %+v", cfg)
 	}
+	t.Setenv("LLMP2_HEALTH_FAIL_RATE", "1.5")
+	if cfg := FromEnv(); cfg.HealthFailRate != 0.3 {
+		t.Fatalf("out-of-range fail rate = %v", cfg.HealthFailRate)
+	}
 }
