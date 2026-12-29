@@ -392,16 +392,17 @@ func TestLDAPProvisionFallbackEmail(t *testing.T) {
 
 func TestNewLDAPProviderValidation(t *testing.T) {
 	store := NewMemoryStore()
-	valid := LDAPConfig{URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})"}
+	valid := LDAPConfig{URL: "ldaps://x", BindDN: "cn=s", BindPassword: "secret", BaseDN: "dc=x", UserFilter: "(uid={0})"}
 	if _, err := NewLDAPProvider(valid, store); err != nil {
 		t.Fatalf("valid config rejected: %v", err)
 	}
 	for name, cfg := range map[string]LDAPConfig{
-		"missing URL":        {BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})"},
-		"missing bind dn":    {URL: "ldaps://x", BaseDN: "dc=x", UserFilter: "(uid={0})"},
-		"missing base dn":    {URL: "ldaps://x", BindDN: "cn=s", UserFilter: "(uid={0})"},
-		"filter without {0}": {URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid=jdoe)"},
-		"bad group mode":     {URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})", GroupMode: "bogus"},
+		"missing URL":           {BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})"},
+		"missing bind dn":       {URL: "ldaps://x", BaseDN: "dc=x", UserFilter: "(uid={0})"},
+		"missing bind password": {URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})"},
+		"missing base dn":       {URL: "ldaps://x", BindDN: "cn=s", BindPassword: "secret", UserFilter: "(uid={0})"},
+		"filter without {0}":    {URL: "ldaps://x", BindDN: "cn=s", BindPassword: "secret", BaseDN: "dc=x", UserFilter: "(uid=jdoe)"},
+		"bad group mode":        {URL: "ldaps://x", BindDN: "cn=s", BindPassword: "secret", BaseDN: "dc=x", UserFilter: "(uid={0})", GroupMode: "bogus"},
 	} {
 		if _, err := NewLDAPProvider(cfg, store); err == nil {
 			t.Fatalf("%s: expected validation error", name)
@@ -409,7 +410,7 @@ func TestNewLDAPProviderValidation(t *testing.T) {
 	}
 
 	// defaults
-	p, err := NewLDAPProvider(LDAPConfig{URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x"}, store)
+	p, err := NewLDAPProvider(LDAPConfig{URL: "ldaps://x", BindDN: "cn=s", BindPassword: "secret", BaseDN: "dc=x"}, store)
 	if err != nil {
 		t.Fatal(err)
 	}

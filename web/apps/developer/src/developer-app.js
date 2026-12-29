@@ -1,4 +1,5 @@
 import { LitElement, html, css } from 'lit';
+import { hasAdminAuthority } from '@llmp2/design-system';
 import '@llmp2/design-system';
 class DeveloperApp extends LitElement {
   static properties = {
@@ -7,6 +8,11 @@ class DeveloperApp extends LitElement {
     newKey: { type: Object },   // {key, prefix} nach Erstellung
     keyName: { type: String },
     models: { type: Array },
+    availableModels: { type: Array },
+    keyModels: { type: Array },
+    keyExpiry: { type: String },
+    keyRPM: { type: String },
+    keyTPM: { type: String },
     selectedKey: { type: String },
     testModel: { type: String },
     testPrompt: { type: String },
@@ -24,6 +30,8 @@ class DeveloperApp extends LitElement {
       font-family: monospace; word-break: break-all; margin: 0.75rem 0; border: 1px dashed var(--ll-warning); }
     form { display: grid; gap: 0.5rem; }
     .row { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
+    .models { display: grid; gap: 0.35rem; max-height: 12rem; overflow: auto; padding: 0.5rem; border: 1px solid var(--ll-border); border-radius: var(--ll-radius); }
+    .models label { display: flex; gap: 0.5rem; align-items: center; }
     select { background: var(--ll-bg); color: var(--ll-text); border: 1px solid var(--ll-border);
       border-radius: var(--ll-radius); padding: 0.5rem; }
     .out { background: var(--ll-bg); border: 1px solid var(--ll-border); border-radius: var(--ll-radius);
@@ -43,11 +51,17 @@ class DeveloperApp extends LitElement {
       this.user = await api('/api/me');
       this.ready = true;
       await this.refreshKeys();
+      await this.refreshAvailableModels();
       await this.refreshModels();
     } catch {}
   }
 
   async refreshKeys() { this.keys = await api('/api/keys'); }
+  async refreshAvailableModels() {
+    const body = await api('/api/models');
+    this.availableModels = body.models || [];
+    if (!this.keyModels) this.keyModels = [...this.availableModels];
+  }
   async refreshModels() {
     if (!this.selectedKey) return;
     const res = await fetch('/v1/models', { credentials: 'same-origin',
@@ -62,10 +76,37 @@ class DeveloperApp extends LitElement {
     e.preventDefault();
     this.error = '';
     try {
-      this.newKey = await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: this.keyName }) });
+      const rpm = Number(this.keyRPM || 0);
+      const tpm = Number(this.keyTPM || 0);
+      if (!Number.isInteger(rpm) || rpm < 0 || !Number.isInteger(tpm) || tpm < 0) {
+        throw new Error('RPM und TPM müssen nicht-negative Ganzzahlen sein.');
+      }
+      const selected = this.keyModels || [];
+      if (this.availableModels?.length && selected.length === 0) {
+        throw new Error('Bitte mindestens ein Modell auswählen oder alle Modelle belassen.');
+      }
+      const allSelected = selected.length === (this.availableModels || []).length;
+      const expiresAt = this.keyExpiry ? new Date(this.keyExpiry).toISOString() : null;
+      this.newKey = await api('/api/keys', { method: 'POST', body: JSON.stringify({
+        name: this.keyName,
+        models: allSelected ? [] : selected,
+        expires_at: expiresAt,
+        rpm,
+        tpm,
+      }) });
       this.keyName = '';
+      this.keyExpiry = '';
+      this.keyRPM = '';
+      this.keyTPM = '';
+      this.keyModels = [...(this.availableModels || [])];
       await this.refreshKeys();
     } catch (err) { this.error = err.message; }
+  }
+
+  toggleKeyModel(model, checked) {
+    const selected = new Set(this.keyModels || []);
+    if (checked) selected.add(model); else selected.delete(model);
+    this.keyModels = [...selected];
   }
 
   async revoke(id) {
@@ -138,7 +179,7 @@ class DeveloperApp extends LitElement {
   render() {
     if (!this.ready) return html`<div class="boot"><span class="dot"></span>Session wird geprüft…</div>`;
 
-    const admin = this.user && hasAuthority(this.user.authorities, 'admin', '*');
+    const admin = this.user && hasAdminAuthority(this.user.authorities);
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${!!admin} current="/developer"
         @ll-logout=${() => this.logout()}></ll-nav>
@@ -147,6 +188,22 @@ class DeveloperApp extends LitElement {
           <form @submit=${this.createKey}>
             <ll-input label="Name" value=${this.keyName || ''}
               @ll-input=${(e) => (this.keyName = e.detail)}></ll-input>
+            <span class="muted">Modelle (Standard: alle erlaubten)</span>
+            <div class="models">
+              ${(this.availableModels || []).map((model) => html`<label>
+                <input type="checkbox" .checked=${(this.keyModels || []).includes(model)}
+                  @change=${(e) => this.toggleKeyModel(model, e.target.checked)} />${model}
+              </label>`)}
+              ${!(this.availableModels || []).length ? html`<span class="muted">Keine Modelle freigegeben.</span>` : ''}
+            </div>
+            <ll-input label="Ablaufdatum (optional)" type="datetime-local" value=${this.keyExpiry || ''}
+              @ll-input=${(e) => (this.keyExpiry = e.detail)}></ll-input>
+            <div class="row">
+              <ll-input label="RPM (0 = unbegrenzt)" type="number" value=${this.keyRPM || ''}
+                @ll-input=${(e) => (this.keyRPM = e.detail)}></ll-input>
+              <ll-input label="TPM (0 = unbegrenzt)" type="number" value=${this.keyTPM || ''}
+                @ll-input=${(e) => (this.keyTPM = e.detail)}></ll-input>
+            </div>
             <ll-button type="primary" submit>Key erstellen</ll-button>
           </form>
           ${this.error ? html`<div class="error">${this.error}</div>` : ''}
@@ -194,5 +251,5 @@ class DeveloperApp extends LitElement {
   }
 }
 
-import { api, hasAuthority } from './api.js';
+import { api } from './api.js';
 customElements.define('ll-developer-app', DeveloperApp);

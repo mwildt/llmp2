@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -78,6 +79,7 @@ type ConfigService struct {
 	db            *sql.DB
 	events        eventstore.Store
 	nextID        int
+	onChange      func()
 }
 
 const proxyStateSchema = `
@@ -169,12 +171,28 @@ func NewMemoryConfig() *ConfigService {
 }
 
 // Close releases the store's resources.
+func (cs *ConfigService) Events() eventstore.Store {
+	return cs.events
+}
+
 func (cs *ConfigService) Close() error {
 	if cs.db == nil {
 		return nil
 	}
 	cs.events.Close() //nolint:errcheck
 	return cs.db.Close()
+}
+
+func (cs *ConfigService) OnChange(fn func()) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.onChange = fn
+}
+
+func (cs *ConfigService) changed() {
+	if cs.onChange != nil {
+		cs.onChange()
+	}
 }
 
 func (cs *ConfigService) rebuild() error {
@@ -194,6 +212,7 @@ func (cs *ConfigService) rebuild() error {
 		}
 		p.Enabled = enabled == 1
 		cs.providers[p.ID] = p
+		cs.observeID(p.ID)
 	}
 	rows.Close()
 	srows, err := cs.db.Query(`SELECT provider_id, api_key FROM provider_secrets`)
@@ -227,6 +246,7 @@ func (cs *ConfigService) rebuild() error {
 		m.Enabled = enabled == 1
 		cs.models[m.ID] = m
 		cs.modelsByName[m.PublicName] = m.ID
+		cs.observeID(m.ID)
 	}
 	mrows.Close()
 	vrows, err := cs.db.Query(`SELECT id, public_name, members, allowed_groups, enabled FROM virtual_models`)
@@ -245,6 +265,7 @@ func (cs *ConfigService) rebuild() error {
 		vm.Enabled = enabled == 1
 		cs.virtualModels[vm.ID] = vm
 		cs.vmByName[vm.PublicName] = vm.ID
+		cs.observeID(vm.ID)
 	}
 	vrows.Close()
 	grows, err := cs.db.Query(`SELECT role_id, resources FROM role_grants`)
@@ -263,6 +284,14 @@ func (cs *ConfigService) rebuild() error {
 		cs.roleGrants[roleID] = parsed
 	}
 	return nil
+}
+
+func (cs *ConfigService) observeID(id string) {
+	parts := strings.Split(id, "_")
+	n, err := strconv.Atoi(parts[len(parts)-1])
+	if err == nil && n > cs.nextID {
+		cs.nextID = n
+	}
 }
 
 func (cs *ConfigService) appendEvent(evType, aggType, id string, payload []byte) error {
@@ -464,6 +493,9 @@ func (cs *ConfigService) AddModel(providerID string, in ModelInput) (Model, erro
 	if _, dup := cs.modelsByName[publicName]; dup {
 		return Model{}, ErrDuplicateName
 	}
+	if _, dup := cs.vmByName[publicName]; dup {
+		return Model{}, ErrDuplicateName
+	}
 	return cs.upsertModel(id, providerID, publicName, in, true)
 }
 
@@ -481,6 +513,9 @@ func (cs *ConfigService) UpdateModel(id string, in ModelInput) (Model, error) {
 	}
 	if publicName != m.PublicName {
 		if _, dup := cs.modelsByName[publicName]; dup {
+			return Model{}, ErrDuplicateName
+		}
+		if _, dup := cs.vmByName[publicName]; dup {
 			return Model{}, ErrDuplicateName
 		}
 	}
@@ -875,7 +910,11 @@ func (cs *ConfigService) SetRoleGrants(roleID string, refs []ResourceRef) error 
 	} else {
 		cs.roleGrants[roleID] = refs
 	}
-	return cs.appendEvent("RoleGrantsChanged", "role_grant", roleID, marshal(refs))
+	if err := cs.appendEvent("RoleGrantsChanged", "role_grant", roleID, marshal(refs)); err != nil {
+		return err
+	}
+	cs.changed()
+	return nil
 }
 
 // GetRoleGrants returns the resource assignment of a role.
@@ -978,16 +1017,16 @@ CREATE TABLE IF NOT EXISTS health_projection (
 `
 
 // SaveHealthProjection persists a health transition and appends the event.
-func (cs *ConfigService) SaveHealthProjection(modelID string, status HealthStatus, at time.Time) {
-	payload := marshal(HealthChange{ModelID: modelID, To: status, At: at})
-	_ = cs.appendEvent("ModelHealthChanged", "model_health", modelID, payload)
+func (cs *ConfigService) SaveHealthProjection(change HealthChange) {
+	payload := marshal(change)
+	_ = cs.appendEvent("ModelHealthChanged", "model_health", change.ModelID, payload)
 	if cs.db == nil {
 		return
 	}
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
 	_, _ = cs.db.Exec(`INSERT OR REPLACE INTO health_projection (model_id, status, updated_at) VALUES (?, ?, ?)`,
-		modelID, string(status), at.UTC().Format(time.RFC3339))
+		change.ModelID, string(change.To), change.At.UTC().Format(time.RFC3339))
 }
 
 // LoadHealthProjection returns the persisted health statuses per model.

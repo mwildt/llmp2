@@ -76,49 +76,50 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/logout", s.handleLogout)
 	s.mux.HandleFunc("GET /api/me", s.handleMe)
 
-	s.mux.HandleFunc("GET /api/keys", s.requireSession(s.handleListKeys))
-	s.mux.HandleFunc("POST /api/keys", s.requireSession(s.handleCreateKey))
-	s.mux.HandleFunc("DELETE /api/keys/{id}", s.requireSession(s.handleRevokeKey))
+	s.mux.HandleFunc("GET /api/keys", s.requireAuthority("key", "manage", s.handleListKeys))
+	s.mux.HandleFunc("POST /api/keys", s.requireAuthority("key", "manage", s.handleCreateKey))
+	s.mux.HandleFunc("DELETE /api/keys/{id}", s.requireAuthority("key", "manage", s.handleRevokeKey))
+	s.mux.HandleFunc("GET /api/models", s.requireAuthority("key", "manage", s.handleOwnerModels))
 
 	s.mux.HandleFunc("GET /api/stats", s.requireSession(s.handleStats))
 
-	s.mux.HandleFunc("GET /api/admin/audit", s.requireAdmin(s.handleAudit))
-	s.mux.HandleFunc("GET /api/admin/prices", s.requireAdmin(s.handleListPrices))
-	s.mux.HandleFunc("PUT /api/admin/prices/{model}", s.requireAdmin(s.handleSetPrice))
+	s.mux.HandleFunc("GET /api/admin/audit", s.requireAuthority("audit", "read", s.handleAudit))
+	s.mux.HandleFunc("GET /api/admin/prices", s.requireAuthority("price", "read", s.handleListPrices))
+	s.mux.HandleFunc("PUT /api/admin/prices/{model}", s.requireAuthority("price", "manage", s.handleSetPrice))
 
-	s.mux.HandleFunc("GET /api/admin/users", s.requireAdmin(s.handleAdminListUsers))
-	s.mux.HandleFunc("POST /api/admin/users", s.requireAdmin(s.handleAdminCreateUser))
-	s.mux.HandleFunc("PUT /api/admin/users/{id}/authorities", s.requireAdmin(s.handleAdminSetAuthorities))
-	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAdmin(s.handleAdminDeleteUser))
+	s.mux.HandleFunc("GET /api/admin/users", s.requireAuthority("user", "manage", s.handleAdminListUsers))
+	s.mux.HandleFunc("POST /api/admin/users", s.requireAuthority("user", "manage", s.handleAdminCreateUser))
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/authorities", s.requireAuthority("user", "manage", s.handleAdminSetAuthorities))
+	s.mux.HandleFunc("DELETE /api/admin/users/{id}", s.requireAuthority("user", "manage", s.handleAdminDeleteUser))
+	s.mux.HandleFunc("PUT /api/admin/users/{id}/roles", s.requireAuthority("user", "manage", s.handleAdminSetUserRoles))
 
-	s.mux.HandleFunc("GET /api/admin/providers", s.requireAdmin(s.handleListProviders))
-	s.mux.HandleFunc("POST /api/admin/providers", s.requireAdmin(s.handleCreateProvider))
-	s.mux.HandleFunc("PUT /api/admin/providers/{id}", s.requireAdmin(s.handleUpdateProvider))
-	s.mux.HandleFunc("DELETE /api/admin/providers/{id}", s.requireAdmin(s.handleDeleteProvider))
+	s.mux.HandleFunc("GET /api/admin/providers", s.requireAuthority("provider", "read", s.handleListProviders))
+	s.mux.HandleFunc("POST /api/admin/providers", s.requireAuthority("provider", "manage", s.handleCreateProvider))
+	s.mux.HandleFunc("PUT /api/admin/providers/{id}", s.requireAuthority("provider", "manage", s.handleUpdateProvider))
+	s.mux.HandleFunc("DELETE /api/admin/providers/{id}", s.requireAuthority("provider", "manage", s.handleDeleteProvider))
+	s.mux.HandleFunc("POST /api/admin/providers/validate", s.requireAuthority("provider", "manage", s.handleValidateProvider))
+	s.mux.HandleFunc("GET /api/admin/providers/{id}/remote-models", s.requireAuthority("provider", "read", s.handleRemoteModels))
 
-	s.mux.HandleFunc("POST /api/admin/providers/validate", s.requireAdmin(s.handleValidateProvider))
-	s.mux.HandleFunc("GET /api/admin/providers/{id}/remote-models", s.requireAdmin(s.handleRemoteModels))
-	s.mux.HandleFunc("GET /api/admin/models", s.requireAdmin(s.handleListModels))
-	s.mux.HandleFunc("GET /api/admin/providers/{id}/models", s.requireAdmin(s.handleListProviderModels))
-	s.mux.HandleFunc("POST /api/admin/providers/{id}/models", s.requireAdmin(s.handleOnboardModel))
-	s.mux.HandleFunc("PUT /api/admin/models/{id}", s.requireAdmin(s.handleUpdateModel))
-	s.mux.HandleFunc("DELETE /api/admin/models/{id}", s.requireAdmin(s.handleDeleteModel))
+	s.mux.HandleFunc("GET /api/admin/models", s.requireAuthority("model", "read", s.handleListModels))
+	s.mux.HandleFunc("GET /api/admin/providers/{id}/models", s.requireAuthority("model", "read", s.handleListProviderModels))
+	s.mux.HandleFunc("POST /api/admin/providers/{id}/models", s.requireAuthority("model", "manage", s.handleOnboardModel))
+	s.mux.HandleFunc("PUT /api/admin/models/{id}", s.requireAuthority("model", "manage", s.handleUpdateModel))
+	s.mux.HandleFunc("DELETE /api/admin/models/{id}", s.requireAuthority("model", "manage", s.handleDeleteModel))
 
-	s.mux.HandleFunc("GET /api/admin/roles", s.requireAdmin(s.handleListRoles))
-	s.mux.HandleFunc("POST /api/admin/roles", s.requireAdmin(s.handleCreateRole))
-	s.mux.HandleFunc("PUT /api/admin/roles/{id}", s.requireAdmin(s.handleUpdateRole))
-	s.mux.HandleFunc("DELETE /api/admin/roles/{id}", s.requireAdmin(s.handleDeleteRole))
-	s.mux.HandleFunc("GET /api/admin/roles/{id}/grants", s.requireAdmin(s.handleGetRoleGrants))
-	s.mux.HandleFunc("PUT /api/admin/roles/{id}/grants", s.requireAdmin(s.handleSetRoleGrants))
-	s.mux.HandleFunc("GET /api/admin/inventory", s.requireAdmin(s.handleInventory))
-	s.mux.HandleFunc("GET /api/admin/health", s.requireAdmin(s.handleModelHealth))
-	s.mux.HandleFunc("POST /api/admin/models/{id}/health/reset", s.requireAdmin(s.handleModelHealthReset))
-	s.mux.HandleFunc("PUT /api/admin/users/{id}/roles", s.requireAdmin(s.handleAdminSetUserRoles))
+	s.mux.HandleFunc("GET /api/admin/roles", s.requireAnyAuthority(s.handleListRoles, [2]string{"role", "read"}, [2]string{"user", "manage"}))
+	s.mux.HandleFunc("POST /api/admin/roles", s.requireAuthority("role", "manage", s.handleCreateRole))
+	s.mux.HandleFunc("PUT /api/admin/roles/{id}", s.requireAuthority("role", "manage", s.handleUpdateRole))
+	s.mux.HandleFunc("DELETE /api/admin/roles/{id}", s.requireAuthority("role", "manage", s.handleDeleteRole))
+	s.mux.HandleFunc("GET /api/admin/roles/{id}/grants", s.requireAuthority("role", "read", s.handleGetRoleGrants))
+	s.mux.HandleFunc("PUT /api/admin/roles/{id}/grants", s.requireAuthority("role", "manage", s.handleSetRoleGrants))
+	s.mux.HandleFunc("GET /api/admin/inventory", s.requireAuthority("role", "read", s.handleInventory))
+	s.mux.HandleFunc("GET /api/admin/health", s.requireAuthority("health", "read", s.handleModelHealth))
+	s.mux.HandleFunc("POST /api/admin/models/{id}/health/reset", s.requireAuthority("health", "manage", s.handleModelHealthReset))
 
-	s.mux.HandleFunc("GET /api/admin/virtual-models", s.requireAdmin(s.handleListVirtualModels))
-	s.mux.HandleFunc("POST /api/admin/virtual-models", s.requireAdmin(s.handleCreateVirtualModel))
-	s.mux.HandleFunc("PUT /api/admin/virtual-models/{id}", s.requireAdmin(s.handleUpdateVirtualModel))
-	s.mux.HandleFunc("DELETE /api/admin/virtual-models/{id}", s.requireAdmin(s.handleDeleteVirtualModel))
+	s.mux.HandleFunc("GET /api/admin/virtual-models", s.requireAuthority("router", "read", s.handleListVirtualModels))
+	s.mux.HandleFunc("POST /api/admin/virtual-models", s.requireAuthority("router", "manage", s.handleCreateVirtualModel))
+	s.mux.HandleFunc("PUT /api/admin/virtual-models/{id}", s.requireAuthority("router", "manage", s.handleUpdateVirtualModel))
+	s.mux.HandleFunc("DELETE /api/admin/virtual-models/{id}", s.requireAuthority("router", "manage", s.handleDeleteVirtualModel))
 
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
@@ -196,9 +197,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 
 // --- api keys (developer) ---
 
+func (s *Server) handleOwnerModels(w http.ResponseWriter, _ *http.Request, u auth.User) {
+	writeJSON(w, http.StatusOK, map[string]any{"models": s.auth.AllowedModels(u)})
+}
+
 func (s *Server) handleListKeys(w http.ResponseWriter, r *http.Request, u auth.User) {
 	keys := s.auth.ListKeysForOwner(u.ID)
-	if auth.HasAuthority(u.Authorities, "admin", "*") || auth.HasAuthority(u.Authorities, "stats", "all") {
+	if auth.HasAuthority(u.Authorities, "admin", "*") {
 		keys = s.auth.ListAllKeys()
 	}
 	type keyView struct {
@@ -266,18 +271,27 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request, u auth.
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
+	s.audit(u.Email, "apikey.revoked", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) requireAdmin(fn func(w http.ResponseWriter, r *http.Request, u auth.User)) http.HandlerFunc {
+func (s *Server) requireAuthority(resource, action string, fn func(w http.ResponseWriter, r *http.Request, u auth.User)) http.HandlerFunc {
+	return s.requireAnyAuthority(fn, [2]string{resource, action})
+}
+
+func (s *Server) requireAnyAuthority(fn func(w http.ResponseWriter, r *http.Request, u auth.User), authorities ...[2]string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		_, u, ok := s.session(r)
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		if !auth.HasAuthority(u.Authorities, "admin", "*") && !auth.HasAuthority(u.Authorities, "user", "manage") {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "admin only"})
+		allowed := auth.HasAuthority(u.Authorities, "admin", "*")
+		for _, authority := range authorities {
+			allowed = allowed || auth.HasAuthority(u.Authorities, authority[0], authority[1])
+		}
+		if !allowed {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 			return
 		}
 		fn(w, r, u)
@@ -348,10 +362,20 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, a
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot delete yourself"})
 		return
 	}
+	user, ok := s.auth.UserByID(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
 	if err := s.auth.DeleteUser(id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
+	if err := s.stats.DeleteUser(id, user.Email); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(admin.Email, "user.deleted", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -528,7 +552,10 @@ func (s *Server) handleSetPrice(w http.ResponseWriter, r *http.Request, _ auth.U
 		return
 	}
 	p.Model = r.PathValue("model")
-	s.stats.SetPrice(p)
+	if err := s.stats.SetPrice(p); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
 }
 

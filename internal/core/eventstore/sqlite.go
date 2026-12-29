@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -16,7 +17,8 @@ var ErrConcurrency = errors.New("eventstore: concurrency conflict")
 // Sqlite is a Store implementation on a single SQLite file. One file per
 // module keeps module stores separate (store boundary = module boundary).
 type Sqlite struct {
-	db *sql.DB
+	db             *sql.DB
+	retentionNanos atomic.Int64
 }
 
 const schema = `
@@ -92,7 +94,24 @@ func (s *Sqlite) Append(events ...Event) error {
 		id, _ := res.LastInsertId()
 		events[i].ID, events[i].Version, events[i].OccurredAt = id, ev.Version, ev.OccurredAt
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.applyRetention()
+	return nil
+}
+
+func (s *Sqlite) SetRetention(retention time.Duration) {
+	s.retentionNanos.Store(int64(retention))
+	s.applyRetention()
+}
+
+func (s *Sqlite) applyRetention() {
+	retention := time.Duration(s.retentionNanos.Load())
+	if retention <= 0 {
+		return
+	}
+	_, _ = s.db.Exec(`DELETE FROM events WHERE occurred_at < ?`, time.Now().UTC().Add(-retention))
 }
 
 func (s *Sqlite) Load(aggregateID string) ([]Event, error) {

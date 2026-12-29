@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/mwildt/llmp2/internal/core/eventstore"
@@ -130,6 +131,10 @@ func (s *SqliteStore) CreateUser(u User) error {
 }
 
 func (s *SqliteStore) UpdateUser(u User) error {
+	previous, ok := s.GetUser(u.ID)
+	if !ok {
+		return ErrNotFound
+	}
 	res, err := s.db.Exec(`UPDATE users_projection SET email = ?, authorities = ?, role_ids = ?, provider = ?, external_id = ? WHERE id = ?`,
 		u.Email, marshal(u.Authorities), marshal(u.RoleIDs), providerOrLocal(u.Provider), u.ExternalID, u.ID)
 	if err != nil {
@@ -138,10 +143,23 @@ func (s *SqliteStore) UpdateUser(u User) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return s.events.Append(eventstore.Event{
-		AggregateType: AggUser, AggregateID: u.ID, Type: EvAuthoritiesChanged,
-		Payload: marshal(AuthoritiesChangedPayload{Authorities: u.Authorities}),
-	})
+	var events []eventstore.Event
+	if !slices.Equal(previous.Authorities, u.Authorities) {
+		events = append(events, eventstore.Event{AggregateType: AggUser, AggregateID: u.ID, Type: EvAuthoritiesChanged,
+			Payload: marshal(AuthoritiesChangedPayload{Authorities: u.Authorities})})
+	}
+	if !slices.Equal(previous.RoleIDs, u.RoleIDs) {
+		events = append(events, eventstore.Event{AggregateType: AggUser, AggregateID: u.ID, Type: EvUserRolesChanged,
+			Payload: marshal(UserRolesChangedPayload{RoleIDs: u.RoleIDs})})
+	}
+	if previous.Email != u.Email || previous.Provider != u.Provider || previous.ExternalID != u.ExternalID {
+		events = append(events, eventstore.Event{AggregateType: AggUser, AggregateID: u.ID, Type: EvUserChanged,
+			Payload: marshal(UserChangedPayload{Email: u.Email, Provider: providerOrLocal(u.Provider), ExternalID: u.ExternalID})})
+	}
+	if len(events) == 0 {
+		return nil
+	}
+	return s.events.Append(events...)
 }
 
 func (s *SqliteStore) scanUserInto(scanner interface{ Scan(...any) error }, loadCred bool) (User, bool, error) {
@@ -246,6 +264,7 @@ func (s *SqliteStore) DeleteUser(id string) error {
 // --- roles ---
 
 func (s *SqliteStore) SaveRole(r Role) error {
+	_, exists := s.GetRole(r.ID)
 	res, err := s.db.Exec(`INSERT INTO roles_projection (id, name, authorities, created_at) VALUES (?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET name = excluded.name, authorities = excluded.authorities`,
 		r.ID, r.Name, marshal(r.Authorities), r.CreatedAt)
@@ -255,8 +274,12 @@ func (s *SqliteStore) SaveRole(r Role) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return fmt.Errorf("auth: role save failed")
 	}
+	eventType := EvRoleCreated
+	if exists {
+		eventType = EvRoleChanged
+	}
 	return s.events.Append(eventstore.Event{
-		AggregateType: AggRole, AggregateID: r.ID, Type: EvRoleChanged,
+		AggregateType: AggRole, AggregateID: r.ID, Type: eventType,
 		Payload: marshal(RoleCreatedPayload{Name: r.Name, Authorities: r.Authorities}),
 	})
 }
@@ -429,6 +452,9 @@ func (s *SqliteStore) ListKeys() []APIKey {
 
 func (s *SqliteStore) SaveSession(sess Session) error {
 	hash := hashKey(sess.Token)
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, time.Now().UTC()); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`INSERT OR REPLACE INTO sessions (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)`,
 		hash, sess.UserID, sess.CreatedAt, sess.ExpiresAt); err != nil {
 		return err
@@ -450,6 +476,11 @@ func (s *SqliteStore) GetSession(token string) (Session, bool) {
 	sess.Token = token
 	sess.CreatedAt, sess.ExpiresAt = created, expires
 	return sess, true
+}
+
+func (s *SqliteStore) CleanupExpiredSessions(now time.Time) error {
+	_, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at <= ?`, now.UTC())
+	return err
 }
 
 func (s *SqliteStore) DeleteSession(token string) {

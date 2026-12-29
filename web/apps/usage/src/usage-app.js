@@ -1,6 +1,7 @@
 import { LitElement, html, css } from 'lit';
+import { hasAdminAuthority, hasAuthority } from '@llmp2/design-system';
 import '@llmp2/design-system';
-import { api, hasAuthority } from './api.js';
+import { api } from './api.js';
 
 const PALETTE = ['#6c8cff', '#5fd39a', '#ffc46c', '#ff6c6c', '#b78cff', '#6cd9e8', '#e86cb7', '#a3ff6c'];
 
@@ -181,7 +182,7 @@ class UsageApp extends LitElement {
   render() {
     if (!this.ready) return html`<div class="boot"><span class="dot"></span>Session wird geprüft…</div>`;
 
-    const isAdmin = this.user && hasAuthority(this.user.authorities, 'admin', '*');
+    const isAdmin = this.user && hasAdminAuthority(this.user.authorities);
     const seeAll = this.user && hasAuthority(this.user.authorities, 'stats', 'all');
     const summary = this.summary();
     const sum = summary.reduce((acc, [, s]) => ({

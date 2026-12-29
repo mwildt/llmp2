@@ -117,7 +117,7 @@ func (s *Service) Authenticate(login, password string) (Session, User, error) {
 		u, err = s.external.Authenticate(context.Background(), login, password)
 		if err == nil {
 			// the external sync may have changed roles/authorities
-			s.invalidateKeyCache()
+			s.InvalidateKeyCache()
 		}
 	} else {
 		err = ErrInvalidCredentials
@@ -244,9 +244,15 @@ func (s *Service) CheckKey(plaintext string) (KeyContext, error) {
 		return KeyContext{}, ErrInvalidCredentials
 	}
 	owner.Authorities = s.EffectiveAuthorities(owner)
-	allowed := k.ModelWhitelist
-	if len(allowed) == 0 {
-		allowed = s.ownerAllowedModels(owner)
+	ownerModels := s.ownerAllowedModels(owner)
+	allowed := ownerModels
+	if len(k.ModelWhitelist) > 0 {
+		allowed = make([]string, 0, len(k.ModelWhitelist))
+		for _, model := range k.ModelWhitelist {
+			if contains(ownerModels, model) {
+				allowed = append(allowed, model)
+			}
+		}
 	}
 	ctx := KeyContext{Key: k, Owner: owner, AllowedModels: allowed}
 	s.cacheMu.Lock()
@@ -257,13 +263,24 @@ func (s *Service) CheckKey(plaintext string) (KeyContext, error) {
 
 // CanUseModel reports whether the key context may use the model.
 func (s *Service) CanUseModel(ctx KeyContext, model string) bool {
-	return contains(ctx.AllowedModels, model)
+	if len(ctx.Key.ModelWhitelist) > 0 && !contains(ctx.Key.ModelWhitelist, model) {
+		return false
+	}
+	owner, ok := s.store.GetUser(ctx.Owner.ID)
+	if !ok {
+		return false
+	}
+	owner.Authorities = s.EffectiveAuthorities(owner)
+	return contains(s.ownerAllowedModels(owner), model)
 }
 
 // ownerAllowedModels delegates to the model catalog resolver registered by
 // the chat-proxy (capability registry). Without a resolver it returns an
 // empty list, i.e. no models.
 func (s *Service) ownerAllowedModels(u User) []string {
+	if !HasAuthority(u.Authorities, "model", "use") && !HasAuthority(u.Authorities, "model", "*") && !HasAuthority(u.Authorities, "admin", "*") {
+		return nil
+	}
 	s.catalogMu.RLock()
 	fn := s.catalog
 	s.catalogMu.RUnlock()
@@ -278,6 +295,15 @@ func (s *Service) SetModelCatalog(fn func(User) []string) {
 	s.catalogMu.Lock()
 	s.catalog = fn
 	s.catalogMu.Unlock()
+}
+
+func (s *Service) AllowedModels(u User) []string {
+	stored, ok := s.store.GetUser(u.ID)
+	if !ok {
+		return nil
+	}
+	stored.Authorities = s.EffectiveAuthorities(stored)
+	return s.ownerAllowedModels(stored)
 }
 
 func contains(list []string, v string) bool {
@@ -311,7 +337,11 @@ func (s *Service) UserByID(id string) (User, bool) {
 
 // UpdateUser persists authority changes.
 func (s *Service) UpdateUser(u User) error {
-	return s.store.UpdateUser(u)
+	if err := s.store.UpdateUser(u); err != nil {
+		return err
+	}
+	s.InvalidateKeyCache()
+	return nil
 }
 
 func newID(kind string) string {
@@ -362,7 +392,7 @@ func (s *Service) CreateRole(name string, authorities []string) (Role, error) {
 	if err := s.store.SaveRole(r); err != nil {
 		return Role{}, err
 	}
-	s.invalidateKeyCache()
+	s.InvalidateKeyCache()
 	return r, nil
 }
 
@@ -383,7 +413,7 @@ func (s *Service) UpdateRole(id, name string, authorities []string) (Role, error
 	if err := s.store.SaveRole(r); err != nil {
 		return Role{}, err
 	}
-	s.invalidateKeyCache()
+	s.InvalidateKeyCache()
 	return r, nil
 }
 
@@ -422,7 +452,7 @@ func (s *Service) DeleteRole(id string) error {
 			}
 		}
 	}
-	s.invalidateKeyCache()
+	s.InvalidateKeyCache()
 	return nil
 }
 
@@ -447,13 +477,11 @@ func (s *Service) SetUserRoles(userID string, roleIDs []string) (User, error) {
 	if err := s.store.UpdateUser(u); err != nil {
 		return User{}, err
 	}
-	s.invalidateKeyCache()
+	s.InvalidateKeyCache()
 	return u, nil
 }
 
-// invalidateKeyCache drops all cached key contexts: allowed models are
-// derived from the user's roles, so role changes invalidate them.
-func (s *Service) invalidateKeyCache() {
+func (s *Service) InvalidateKeyCache() {
 	s.cacheMu.Lock()
 	s.keyCache = map[string]cachedKey{}
 	s.cacheMu.Unlock()

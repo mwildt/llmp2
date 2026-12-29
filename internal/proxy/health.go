@@ -67,6 +67,7 @@ type modelHealth struct {
 	cooldownUntil time.Time
 	lastChange    time.Time
 	reason        string
+	probeInFlight bool
 }
 
 // HealthTracker evaluates per-request outcomes into model health states.
@@ -149,13 +150,14 @@ func (t *HealthTracker) Reset(modelID string) HealthChange {
 	defer t.mu.Unlock()
 	st := t.state(modelID)
 	ch := HealthChange{ModelID: modelID, From: st.status, To: StatusStable, Reason: "manual reset", At: t.now()}
+	st.window = nil
+	st.consecFails, st.consecOK = 0, 0
+	st.cooldownUntil = time.Time{}
+	st.probeInFlight = false
 	if st.status != StatusStable {
 		st.status = StatusStable
 		st.lastChange = ch.At
 		st.reason = ch.Reason
-		st.window = nil
-		st.consecFails, st.consecOK = 0, 0
-		st.cooldownUntil = time.Time{}
 		t.notifyLocked(ch)
 	}
 	return ch
@@ -165,13 +167,29 @@ func (t *HealthTracker) Reset(modelID string) HealthChange {
 // refused unless the cooldown has expired: then a single half-open probe is
 // admitted (recovery down -> unstable on success, back to down on failure).
 func (t *HealthTracker) AllowRoute(modelID string) bool {
+	allowed, _ := t.AcquireRoute(modelID)
+	return allowed
+}
+
+func (t *HealthTracker) AcquireRoute(modelID string) (bool, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.state(modelID)
 	if st.status != StatusDown {
-		return true
+		return true, false
 	}
-	return !t.now().Before(st.cooldownUntil)
+	if st.probeInFlight || t.now().Before(st.cooldownUntil) {
+		return false, false
+	}
+	st.probeInFlight = true
+	return true, true
+}
+
+func (t *HealthTracker) CancelProbe(modelID string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.state(modelID)
+	st.probeInFlight = false
 }
 
 // Record feeds one request outcome (failure = transport error / 429 / 5xx)
@@ -182,6 +200,7 @@ func (t *HealthTracker) Record(modelID string, failure bool) (HealthChange, bool
 	st := t.state(modelID)
 	now := t.now()
 	if st.status == StatusDown {
+		st.probeInFlight = false
 		if failure {
 			st.cooldownUntil = now.Add(t.opt.Cooldown)
 			return HealthChange{}, false
