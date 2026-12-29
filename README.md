@@ -30,6 +30,7 @@ Env-Seed gesetzt werden (`LLMP2_UPSTREAM_BASE_URL`/`_API_KEY`/`_MODELS`).
 | `GET/POST/PUT/DELETE /api/admin/providers` | Provider-Verwaltung (Name unique, Kürzel, Base-URL, Auth-Key) |
 | `GET/POST /api/admin/providers/{id}/models`, `PUT/DELETE /api/admin/models/{id}` | Modell-Onboarding (öffentlicher Name default `kürzel/upstream-name`) + Gruppen-Freigabe (`group:<name>`, `*` = alle) |
 | `GET/PUT /api/admin/prices/{model}` | Preis/Token je Modell (Kosten-Tracking) |
+| `GET/POST/PUT/DELETE /api/admin/virtual-models` | Router: virtuelle Modelle mit Round-Robin + Failover (max. 3 Versuche) |
 | `GET /api/admin/audit?limit=` | Audit-Trail |
 | `POST /v1/chat/completions` | OpenAI-kompatibler Chat (Bearer API-Key, SSE-fähig) |
 | `GET /v1/models` | für den Key erlaubte Modelle |

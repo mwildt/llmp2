@@ -103,6 +103,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/admin/models/{id}", s.requireAdmin(s.handleUpdateModel))
 	s.mux.HandleFunc("DELETE /api/admin/models/{id}", s.requireAdmin(s.handleDeleteModel))
 
+	s.mux.HandleFunc("GET /api/admin/virtual-models", s.requireAdmin(s.handleListVirtualModels))
+	s.mux.HandleFunc("POST /api/admin/virtual-models", s.requireAdmin(s.handleCreateVirtualModel))
+	s.mux.HandleFunc("PUT /api/admin/virtual-models/{id}", s.requireAdmin(s.handleUpdateVirtualModel))
+	s.mux.HandleFunc("DELETE /api/admin/virtual-models/{id}", s.requireAdmin(s.handleDeleteVirtualModel))
+
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleChatCompletions)
 	s.mux.HandleFunc("GET /v1/models", s.handleModels)
 	s.mux.HandleFunc("/", s.handleSPA)
@@ -512,6 +517,59 @@ func (s *Server) handleDeleteModel(w http.ResponseWriter, r *http.Request, actor
 		return
 	}
 	s.audit(actor.Email, "model.removed", r.PathValue("id"))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// --- virtual model (router) management (admin) ---
+
+func (s *Server) handleListVirtualModels(w http.ResponseWriter, _ *http.Request, _ auth.User) {
+	writeJSON(w, http.StatusOK, s.proxy.Config().ListVirtualModels())
+}
+
+func (s *Server) handleCreateVirtualModel(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var in proxy.VirtualModelInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.PublicName == "" || len(in.Members) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "public_name and members required"})
+		return
+	}
+	vm, err := s.proxy.Config().AddVirtualModel(in)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, proxy.ErrDuplicateName) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "virtual_model.created", vm.ID)
+	writeJSON(w, http.StatusCreated, vm)
+}
+
+func (s *Server) handleUpdateVirtualModel(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	var in proxy.VirtualModelInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid body"})
+		return
+	}
+	vm, err := s.proxy.Config().UpdateVirtualModel(r.PathValue("id"), in)
+	if err != nil {
+		status := http.StatusNotFound
+		if errors.Is(err, proxy.ErrDuplicateName) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "virtual_model.changed", vm.ID)
+	writeJSON(w, http.StatusOK, vm)
+}
+
+func (s *Server) handleDeleteVirtualModel(w http.ResponseWriter, r *http.Request, actor auth.User) {
+	if err := s.proxy.Config().DeleteVirtualModel(r.PathValue("id")); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(actor.Email, "virtual_model.removed", r.PathValue("id"))
 	w.WriteHeader(http.StatusNoContent)
 }
 

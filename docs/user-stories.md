@@ -83,6 +83,16 @@ damit nur berechtigte Nutzer die Modelle nutzen können.
   Nutzer ohne passende Gruppe sehen und nutzen das Modell nicht (403 bzw. nicht in
   `/v1/models`).
 
+### PROXY-4b: Virtuelle Modelle (Router) anlegen (Admin)
+Als Admin möchte ich virtuelle Modelle (Router) anlegen, die mehrere geonboardte
+Modelle unter einem öffentlichen Namen bündeln, damit ich Last verteilen und
+Ausfälle abfangen kann.
+- Akzeptanz: Round-Robin-Verteilung über die Mitglieder; bei Ausfall des
+  gewählten Mitglieds (Transportfehler, 429, 5xx) Failover auf das nächste
+  Modell, max. 3 Versuche; der öffentliche Name ist eindeutig (ggü. Modellen);
+  Gruppen-Freigabe wie bei Modellen; Nutzung erscheint mit dem tatsächlich
+  verwendeten Modell/Provider in der Statistik.
+
 ### PROXY-5: Load Balancing & Failover
 Als Admin möchte ich, dass bei Upstream-Fehlern automatisch der nächste Kandidat
 ausprobiert wird, damit Ausfälle transparent abgefangen werden.

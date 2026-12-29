@@ -68,14 +68,17 @@ var (
 // ConfigService manages provider and model configuration, event-sourced with
 // secrets in a separate mutable table. Changes are effective immediately.
 type ConfigService struct {
-	mu        sync.RWMutex
-	providers map[string]Provider
-	secrets   map[string]string
-	models    map[string]Model // by id
-	modelsByName map[string]string // public name -> id
-	db        *sql.DB
-	events    eventstore.Store
-	nextID    int
+	mu             sync.RWMutex
+	providers      map[string]Provider
+	secrets        map[string]string
+	models         map[string]Model // by id
+	modelsByName   map[string]string // public name -> id
+	virtualModels  map[string]VirtualModel
+	vmByName       map[string]string // virtual public name -> id
+	rrCounters     map[string]int
+	db             *sql.DB
+	events         eventstore.Store
+	nextID         int
 }
 
 const proxyStateSchema = `
@@ -115,18 +118,25 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 		db.Close()
 		return nil, fmt.Errorf("proxy: migrate: %w", err)
 	}
+	if _, err := db.Exec(virtualModelSchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("proxy: migrate: %w", err)
+	}
 	events, err := eventstore.OpenSqlite(filepath.Join(dir, "proxy_events.db"))
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
 	cs := &ConfigService{
-		providers:    map[string]Provider{},
-		secrets:      map[string]string{},
-		models:       map[string]Model{},
-		modelsByName: map[string]string{},
-		db:           db,
-		events:       events,
+		providers:     map[string]Provider{},
+		secrets:       map[string]string{},
+		models:        map[string]Model{},
+		modelsByName:  map[string]string{},
+		virtualModels: map[string]VirtualModel{},
+		vmByName:      map[string]string{},
+		rrCounters:    map[string]int{},
+		db:            db,
+		events:        events,
 	}
 	if err := cs.rebuild(); err != nil {
 		events.Close()
@@ -139,10 +149,13 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 // NewMemoryConfig returns a config service without persistence (tests).
 func NewMemoryConfig() *ConfigService {
 	return &ConfigService{
-		providers:    map[string]Provider{},
-		secrets:      map[string]string{},
-		models:       map[string]Model{},
-		modelsByName: map[string]string{},
+		providers:     map[string]Provider{},
+		secrets:       map[string]string{},
+		models:        map[string]Model{},
+		modelsByName:  map[string]string{},
+		virtualModels: map[string]VirtualModel{},
+		vmByName:      map[string]string{},
+		rrCounters:    map[string]int{},
 	}
 }
 
@@ -206,6 +219,25 @@ func (cs *ConfigService) rebuild() error {
 		m.Enabled = enabled == 1
 		cs.models[m.ID] = m
 		cs.modelsByName[m.PublicName] = m.ID
+	}
+	mrows.Close()
+	vrows, err := cs.db.Query(`SELECT id, public_name, members, allowed_groups, enabled FROM virtual_models`)
+	if err != nil {
+		return err
+	}
+	defer vrows.Close()
+	for vrows.Next() {
+		var vm VirtualModel
+		var members, groups []byte
+		var enabled int
+		if err := vrows.Scan(&vm.ID, &vm.PublicName, &members, &groups, &enabled); err != nil {
+			return err
+		}
+		_ = json.Unmarshal(members, &vm.Members)
+		_ = json.Unmarshal(groups, &vm.AllowedGroups)
+		vm.Enabled = enabled == 1
+		cs.virtualModels[vm.ID] = vm
+		cs.vmByName[vm.PublicName] = vm.ID
 	}
 	return nil
 }
@@ -523,7 +555,8 @@ func (cs *ConfigService) ModelByPublicName(name string) (Model, bool) {
 	return m, true
 }
 
-// PublicNames returns the distinct public names of enabled models.
+// PublicNames returns the distinct public names of enabled models and
+// virtual models.
 func (cs *ConfigService) PublicNames() []string {
 	cs.mu.RLock()
 	defer cs.mu.RUnlock()
@@ -531,6 +564,16 @@ func (cs *ConfigService) PublicNames() []string {
 	for _, m := range cs.models {
 		if m.Enabled {
 			set[m.PublicName] = true
+		}
+	}
+	for _, vm := range cs.virtualModels {
+		if vm.Enabled {
+			set[vm.PublicName] = true
+		}
+	}
+	for _, vm := range cs.virtualModels {
+		if vm.Enabled {
+			set[vm.PublicName] = true
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -589,10 +632,212 @@ func (cs *ConfigService) ModelsForGroups(groups []string) []string {
 			}
 		}
 	}
+	for _, vm := range cs.virtualModels {
+		if !vm.Enabled {
+			continue
+		}
+		for _, g := range vm.AllowedGroups {
+			if g == "*" {
+				set[vm.PublicName] = true
+				break
+			}
+			for _, ug := range groups {
+				if ug == g {
+					set[vm.PublicName] = true
+					break
+				}
+			}
+		}
+	}
 	out := make([]string, 0, len(set))
 	for n := range set {
 		out = append(out, n)
 	}
 	sort.Strings(out)
 	return out
+}
+
+// --- virtual models (routers) ---
+
+// VirtualModel exposes several onboarded models under one public name with
+// round-robin load balancing and failover.
+type VirtualModel struct {
+	ID            string   `json:"id"`
+	PublicName    string   `json:"public_name"` // unique, also used by clients
+	Members       []string `json:"members"`     // onboarded model ids
+	AllowedGroups []string `json:"allowed_groups"`
+	Enabled       bool     `json:"enabled"`
+}
+
+// VirtualModelInput is the admin write model.
+type VirtualModelInput struct {
+	PublicName    string   `json:"public_name"`
+	Members       []string `json:"members"`
+	AllowedGroups []string `json:"allowed_groups"`
+	Enabled       *bool    `json:"enabled"`
+}
+
+var ErrUnknownVirtualModel = errors.New("proxy: unknown virtual model")
+
+const virtualModelSchema = `
+CREATE TABLE IF NOT EXISTS virtual_models (
+	id             TEXT PRIMARY KEY,
+	public_name    TEXT NOT NULL UNIQUE,
+	members        TEXT NOT NULL,
+	allowed_groups TEXT NOT NULL,
+	enabled        INTEGER NOT NULL DEFAULT 1
+);
+`
+
+// AddVirtualModel creates a virtual model. Public name must be unique across
+// virtual models and onboarded models.
+func (cs *ConfigService) AddVirtualModel(in VirtualModelInput) (VirtualModel, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if strings.TrimSpace(in.PublicName) == "" || len(in.Members) == 0 {
+		return VirtualModel{}, fmt.Errorf("proxy: public_name and members required")
+	}
+	if _, dup := cs.modelsByName[in.PublicName]; dup {
+		return VirtualModel{}, ErrDuplicateName
+	}
+	if _, dup := cs.vmByName[in.PublicName]; dup {
+		return VirtualModel{}, ErrDuplicateName
+	}
+	for _, mid := range in.Members {
+		if _, ok := cs.models[mid]; !ok {
+			return VirtualModel{}, fmt.Errorf("proxy: unknown model %q", mid)
+		}
+	}
+	cs.nextID++
+	id := fmt.Sprintf("vmdl_%d", cs.nextID)
+	return cs.upsertVirtualModel(id, in, true)
+}
+
+// UpdateVirtualModel modifies a virtual model.
+func (cs *ConfigService) UpdateVirtualModel(id string, in VirtualModelInput) (VirtualModel, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	vm, ok := cs.virtualModels[id]
+	if !ok {
+		return VirtualModel{}, ErrUnknownVirtualModel
+	}
+	publicName := strings.TrimSpace(in.PublicName)
+	if publicName == "" {
+		publicName = vm.PublicName
+	}
+	if publicName != vm.PublicName {
+		if _, dup := cs.modelsByName[publicName]; dup {
+			return VirtualModel{}, ErrDuplicateName
+		}
+		if _, dup := cs.vmByName[publicName]; dup {
+			return VirtualModel{}, ErrDuplicateName
+		}
+	}
+	for _, mid := range in.Members {
+		if _, ok := cs.models[mid]; !ok {
+			return VirtualModel{}, fmt.Errorf("proxy: unknown model %q", mid)
+		}
+	}
+	delete(cs.vmByName, vm.PublicName)
+	return cs.upsertVirtualModel(id, in, false)
+}
+
+// DeleteVirtualModel removes a virtual model.
+func (cs *ConfigService) DeleteVirtualModel(id string) error {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	vm, ok := cs.virtualModels[id]
+	if !ok {
+		return ErrUnknownVirtualModel
+	}
+	delete(cs.virtualModels, id)
+	delete(cs.vmByName, vm.PublicName)
+	delete(cs.rrCounters, id)
+	if cs.db != nil {
+		if _, err := cs.db.Exec(`DELETE FROM virtual_models WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	return cs.appendEvent("VirtualModelRemoved", "virtual_model", id, marshal(map[string]time.Time{"at": time.Now().UTC()}))
+}
+
+func (cs *ConfigService) upsertVirtualModel(id string, in VirtualModelInput, created bool) (VirtualModel, error) {
+	vm := VirtualModel{
+		ID: id, PublicName: strings.TrimSpace(in.PublicName),
+		Members: in.Members, AllowedGroups: in.AllowedGroups, Enabled: true,
+	}
+	if in.Enabled != nil {
+		vm.Enabled = *in.Enabled
+	}
+	if cs.db != nil {
+		var enabled int
+		if vm.Enabled {
+			enabled = 1
+		}
+		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO virtual_models (id, public_name, members, allowed_groups, enabled) VALUES (?, ?, ?, ?, ?)`,
+			vm.ID, vm.PublicName, marshal(vm.Members), marshal(vm.AllowedGroups), enabled); err != nil {
+			return VirtualModel{}, err
+		}
+	}
+	cs.virtualModels[id] = vm
+	cs.vmByName[vm.PublicName] = id
+
+	evType := "VirtualModelChanged"
+	if created {
+		evType = "VirtualModelCreated"
+	}
+	if err := cs.appendEvent(evType, "virtual_model", id, marshal(vm)); err != nil {
+		return VirtualModel{}, err
+	}
+	return vm, nil
+}
+
+// ListVirtualModels returns all virtual models sorted by public name.
+func (cs *ConfigService) ListVirtualModels() []VirtualModel {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	out := make([]VirtualModel, 0, len(cs.virtualModels))
+	for _, vm := range cs.virtualModels {
+		out = append(out, vm)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PublicName < out[j].PublicName })
+	return out
+}
+
+// VirtualModelByPublicName resolves an enabled virtual model by name.
+func (cs *ConfigService) VirtualModelByPublicName(name string) (VirtualModel, bool) {
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	id, ok := cs.vmByName[name]
+	if !ok {
+		return VirtualModel{}, false
+	}
+	vm := cs.virtualModels[id]
+	if !vm.Enabled {
+		return VirtualModel{}, false
+	}
+	return vm, true
+}
+
+// VirtualModelMembers returns the enabled member models of a virtual model,
+// rotated by the round-robin counter (each call advances it).
+func (cs *ConfigService) VirtualModelMembers(vm VirtualModel) []Model {
+	cs.mu.Lock()
+	cs.rrCounters[vm.ID]++
+	start := (cs.rrCounters[vm.ID] - 1) % len(vm.Members)
+	cs.mu.Unlock()
+	cs.mu.RLock()
+	defer cs.mu.RUnlock()
+	var members []Model
+	for _, mid := range vm.Members {
+		if m, ok := cs.models[mid]; ok && m.Enabled {
+			members = append(members, m)
+		}
+	}
+	if len(members) == 0 {
+		return nil
+	}
+	// rotate by start over the resolved (enabled) member list
+	start = start % len(members)
+	return append(append([]Model{}, members[start:]...), members[:start]...)
 }

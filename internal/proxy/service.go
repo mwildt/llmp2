@@ -118,30 +118,37 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 		return
 	}
 
-	model, ok := s.config.ModelByPublicName(req.Model)
-	if !ok {
+	// resolve the public name: a real onboarded model, or a virtual model
+	// (router) bundling several models with round-robin and failover.
+	var candidates []Model
+	if m, ok := s.config.ModelByPublicName(req.Model); ok {
+		candidates = []Model{m}
+	} else if vm, ok := s.config.VirtualModelByPublicName(req.Model); ok {
+		candidates = s.config.VirtualModelMembers(vm)
+	} else {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "no model "+req.Model+" is onboarded or enabled")
 		return
 	}
-	provider, ok := s.config.GetProvider(model.ProviderID)
-	if !ok || !provider.Enabled {
-		writeError(w, http.StatusBadGateway, "upstream_error", "provider for model "+req.Model+" is unavailable")
+	if len(candidates) == 0 {
+		writeError(w, http.StatusBadGateway, "upstream_error", "no enabled member for model "+req.Model)
 		return
 	}
 
 	start := time.Now()
-	up, err := s.dispatch(r.Context(), provider, model, body)
+	up, used, err := s.dispatch(r.Context(), candidates, body)
 	if err != nil {
 		if errors.Is(err, errProviderThrottled) {
 			writeThrottled(w, err.Error())
-			s.emit(ctx, provider, model, req.Stream, start, http.StatusTooManyRequests)
+			s.emit(ctx, s.providerOf(used), used, req.Stream, start, http.StatusTooManyRequests)
 			return
 		}
 		writeError(w, http.StatusBadGateway, "upstream_error", err.Error())
-		s.emit(ctx, provider, model, req.Stream, start, http.StatusBadGateway)
+		s.emit(ctx, s.providerOf(used), used, req.Stream, start, http.StatusBadGateway)
 		return
 	}
 	defer up.Body.Close()
+	provider := s.providerOf(used)
+	model := used
 
 	copyHeaders(w.Header(), up.Header)
 	w.Header().Del("Content-Length")
@@ -193,17 +200,66 @@ func writeThrottled(w http.ResponseWriter, msg string) {
 	writeError(w, http.StatusTooManyRequests, "rate_limit_error", msg)
 }
 
-// dispatch forwards the request to the model's provider, enforcing the
-// provider RPM limit and rewriting the public model name to the upstream model.
-func (s *Service) dispatch(ctx context.Context, provider Provider, model Model, body []byte) (*http.Response, error) {
-	if !s.limiter.allowRequest("prv:"+provider.ID, provider.RPM) {
-		return nil, errProviderThrottled
+// maxDispatchAttempts is the failover budget: at most 3 member attempts
+// (round-robin start plus the next members).
+const maxDispatchAttempts = 3
+
+// providerOf resolves the provider of a used model; missing providers yield a
+// zero value (used only for usage bookkeeping on failures).
+func (s *Service) providerOf(m Model) Provider {
+	p, ok := s.config.GetProvider(m.ProviderID)
+	if !ok {
+		return Provider{}
 	}
-	reqBody, err := rewriteModel(body, model)
-	if err != nil {
-		return nil, err
+	return p
+}
+
+// dispatch tries the candidate models in order (round-robin start) and fails
+// over on transport errors and retryable upstream responses (429, 5xx), with
+// at most maxDispatchAttempts attempts. Provider RPM limits are enforced per
+// candidate; a throttled provider counts as an attempt and fails over.
+func (s *Service) dispatch(ctx context.Context, candidates []Model, body []byte) (*http.Response, Model, error) {
+	var lastModel Model
+	var lastErr error
+	for i, m := range candidates {
+		if i >= maxDispatchAttempts {
+			break
+		}
+		lastModel = m
+		provider, ok := s.config.GetProvider(m.ProviderID)
+		if !ok || !provider.Enabled {
+			lastErr = fmt.Errorf("proxy: provider for model %s unavailable", m.PublicName)
+			continue
+		}
+		if !s.limiter.allowRequest("prv:"+provider.ID, provider.RPM) {
+			lastErr = errProviderThrottled
+			continue
+		}
+		reqBody, err := rewriteModel(body, m)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		resp, err := s.upstream(ctx, provider, reqBody)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if retryable(resp.StatusCode) && i < maxDispatchAttempts-1 && i < len(candidates)-1 {
+			resp.Body.Close()
+			lastErr = fmt.Errorf("proxy: upstream responded with %d", resp.StatusCode)
+			continue
+		}
+		return resp, m, nil
 	}
-	return s.upstream(ctx, provider, reqBody)
+	if lastErr == nil {
+		lastErr = fmt.Errorf("proxy: no usable member")
+	}
+	return nil, lastModel, lastErr
+}
+
+func retryable(status int) bool {
+	return status == http.StatusTooManyRequests || status >= 500
 }
 
 // errProviderThrottled signals a provider-side RPM limit.

@@ -18,6 +18,9 @@ class AdminApp extends LitElement {
     newProvider: { type: Object },
     providerCheck: { type: Object }, // {ok, msg, count} nach Schluessel-Pruefung
     remoteModels: { type: Array },
+    virtualModels: { type: Array },
+    showVMForm: { type: Boolean },
+    newVM: { type: Object },
     remoteModelsLoading: { type: Boolean },
     remoteModelsError: { type: String },
     newModel: { type: Object },
@@ -52,6 +55,9 @@ class AdminApp extends LitElement {
     this.newProvider = {};
     this.providerCheck = null;
     this.remoteModels = null;
+    this.virtualModels = [];
+    this.showVMForm = false;
+    this.newVM = {};
     this.remoteModelsLoading = false;
     this.newModel = {};
     this.newPrice = {};
@@ -70,6 +76,7 @@ class AdminApp extends LitElement {
       users: () => api('/api/admin/users').then((v) => (this.users = v)),
       providers: () => api('/api/admin/providers').then((v) => (this.providers = v)),
       models: () => api('/api/admin/models').then((v) => (this.models = v)),
+      vms: () => api('/api/admin/virtual-models').then((v) => (this.virtualModels = v)),
       prices: () => api('/api/admin/prices').then((v) => (this.prices = v)),
       audit: () => api('/api/admin/audit?limit=50').then((v) => (this.audit = v)),
     };
@@ -126,6 +133,9 @@ class AdminApp extends LitElement {
   async onProviderSelected(providerID) {
     this.newModelProvider = providerID;
     this.remoteModels = null;
+    this.virtualModels = [];
+    this.showVMForm = false;
+    this.newVM = {};
     this.remoteModelsLoading = false;
     this.remoteModelsError = '';
     if (!providerID) return;
@@ -151,6 +161,9 @@ class AdminApp extends LitElement {
     this.newModel = {};
     this.newModelProvider = '';
     this.remoteModels = null;
+    this.virtualModels = [];
+    this.showVMForm = false;
+    this.newVM = {};
     this.remoteModelsError = '';
   }
 
@@ -169,6 +182,9 @@ class AdminApp extends LitElement {
     this.newProvider = {};
     this.providerCheck = null;
     this.remoteModels = null;
+    this.virtualModels = [];
+    this.showVMForm = false;
+    this.newVM = {};
     this.remoteModelsLoading = false;
       await this.load();
     } catch (err) { this.error = err.message; }
@@ -183,6 +199,35 @@ class AdminApp extends LitElement {
   async deleteProvider(p) {
     if (!confirm(`Provider ${p.name} inkl. seiner Modelle löschen?`)) return;
     await api('/api/admin/providers/' + p.id, { method: 'DELETE' }).catch(() => {});
+    await this.load();
+  }
+
+  // --- virtual models (router) ---
+  toggleVMMember(mid) {
+    const members = new Set(this.newVM.members || []);
+    if (members.has(mid)) members.delete(mid); else members.add(mid);
+    this.newVM = { ...this.newVM, members: [...members] };
+  }
+
+  async createVM(e) {
+    e.preventDefault();
+    try {
+      await api('/api/admin/virtual-models', { method: 'POST', body: JSON.stringify({
+        public_name: this.newVM.publicName,
+        members: this.newVM.members || [],
+        allowed_groups: (this.newVM.groups || '').split(',').map((x) => x.trim()).filter(Boolean).length
+          ? (this.newVM.groups || '').split(',').map((x) => x.trim()).filter(Boolean)
+          : ['*'],
+      }) });
+      this.newVM = {};
+      this.showVMForm = false;
+      await this.load();
+    } catch (err) { this.error = err.message; }
+  }
+
+  async deleteVM(vm) {
+    if (!confirm(`Router ${vm.public_name} löschen?`)) return;
+    await api('/api/admin/virtual-models/' + vm.id, { method: 'DELETE' }).catch(() => {});
     await this.load();
   }
 
@@ -241,12 +286,13 @@ class AdminApp extends LitElement {
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${true} current="/admin"
         @ll-logout=${() => this.logout()}></ll-nav>
-      <div class="tabs">${tab('users', 'Users')}${tab('providers', 'Provider')}${tab('models', 'Modelle')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
+      <div class="tabs">${tab('users', 'Users')}${tab('providers', 'Provider')}${tab('models', 'Modelle')}${tab('vm', 'Router')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
       <div class="content">
         ${this.error ? html`<div class="error">${this.error}</div>` : ''}
         ${this.tab === 'users' ? this.renderUsers() : ''}
         ${this.tab === 'providers' ? this.renderProviders() : ''}
         ${this.tab === 'models' ? this.renderModels() : ''}
+        ${this.tab === 'vm' ? this.renderVMs() : ''}
         ${this.tab === 'prices' ? this.renderPrices() : ''}
         ${this.tab === 'audit' ? this.renderAudit() : ''}
       </div>
@@ -362,6 +408,47 @@ class AdminApp extends LitElement {
           }))}>
         </ll-table>
         <p class="muted">Nutzer erhalten Gruppen über die Authority <code>group:&lt;name&gt;</code> (im Tab Users pflegbar); <code>*</code> gibt ein Modell für alle frei.</p>
+      </ll-card>
+    `;
+  }
+
+  renderVMs() {
+    return html`
+      <ll-card heading="Router (virtuelles Modell)">
+        ${this.showVMForm
+          ? html`<form class="grid" @submit=${this.createVM}>
+              <ll-input label="Öffentlicher Name" @ll-input=${(e) => (this.newVM = { ...this.newVM, publicName: e.detail })}></ll-input>
+              <div>
+                <label class="muted">Mitglieder (Round-Robin, Failover max. 3 Versuche)</label>
+                ${(this.models || []).map((m) => html`<label style="display:block;margin-top:0.35rem">
+                  <input type="checkbox" style="margin-right:0.5rem"
+                    .checked=${(this.newVM.members || []).includes(m.id)}
+                    @change=${() => this.toggleVMMember(m.id)} />
+                  ${m.public_name} <span class="muted">(${m.upstream_model})</span>
+                </label>`)}
+              </div>
+              <ll-input label="Gruppen (Komma, leer = alle)" @ll-input=${(e) => (this.newVM = { ...this.newVM, groups: e.detail })}></ll-input>
+              <ll-button type="primary" submit>Anlegen</ll-button>
+            </form>
+            <div class="card-actions">
+              <ll-button type="danger" @ll-click=${() => { this.showVMForm = false; this.newVM = {}; } }>Abbrechen</ll-button>
+            </div>`
+          : html`<div class="card-actions">
+              <ll-button type="primary" @ll-click=${() => (this.showVMForm = true)}>+ Router anlegen</ll-button>
+            </div>`}
+      </ll-card>
+      <ll-card heading="Router (Übersicht)">
+        <ll-table
+          .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'groups', label: 'Gruppen' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
+          .rows=${(this.virtualModels || []).map((vm) => ({
+            public_name: vm.public_name,
+            members: (vm.members || []).map((mid) => (this.models || []).find((m) => m.id === mid)?.public_name || mid).join(', '),
+            groups: (vm.allowed_groups || []).join(', '),
+            status: vm.enabled ? 'aktiv' : 'deaktiviert',
+            actions: html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>`,
+          }))}>
+        </ll-table>
+        <p class="muted">Ein Router bündelt mehrere Modelle unter einem öffentlichen Namen: Round-Robin-Verteilung, bei Ausfall (Fehler/429/5xx) Failover auf das nächste Modell, max. 3 Versuche.</p>
       </ll-card>
     `;
   }
