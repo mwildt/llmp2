@@ -126,10 +126,10 @@ func (s *Service) Authenticate(login, password string) (Session, User, error) {
 		return Session{}, User{}, err
 	}
 	sess := Session{
-		Token:      newToken(),
-		UserID:     u.ID,
-		CreatedAt:  time.Now().UTC(),
-		ExpiresAt:  time.Now().UTC().Add(24 * time.Hour),
+		Token:     newToken(),
+		UserID:    u.ID,
+		CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 	}
 	if err := s.store.SaveSession(sess); err != nil {
 		return Session{}, User{}, err

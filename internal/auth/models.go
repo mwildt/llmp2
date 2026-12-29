@@ -37,17 +37,17 @@ type User struct {
 // APIKey is a chat-proxy credential. Only the hash is stored; the plaintext
 // key is returned exactly once at creation time. RPM/TPM of 0 mean unlimited.
 type APIKey struct {
-	ID              string     `json:"id"`
-	OwnerID         string     `json:"owner_id"`
-	Name            string     `json:"name"`
-	Prefix          string     `json:"prefix"`
-	Hash            string     `json:"-"`
-	ModelWhitelist  []string   `json:"model_whitelist"`
-	RPM             int        `json:"rpm"`
-	TPM             int        `json:"tpm"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	Revoked         bool       `json:"revoked"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID             string     `json:"id"`
+	OwnerID        string     `json:"owner_id"`
+	Name           string     `json:"name"`
+	Prefix         string     `json:"prefix"`
+	Hash           string     `json:"-"`
+	ModelWhitelist []string   `json:"model_whitelist"`
+	RPM            int        `json:"rpm"`
+	TPM            int        `json:"tpm"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Revoked        bool       `json:"revoked"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // KeyContext is the resolved view of an API key used by the chat-proxy for
@@ -60,10 +60,10 @@ type KeyContext struct {
 
 // Session is an authenticated browser session for the SPAs.
 type Session struct {
-	Token      string    `json:"-"`
-	UserID     string    `json:"user_id"`
-	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	Token     string    `json:"-"`
+	UserID    string    `json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Roles are named authority sets; the module ships two builtin roles.

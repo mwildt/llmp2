@@ -397,11 +397,11 @@ func TestNewLDAPProviderValidation(t *testing.T) {
 		t.Fatalf("valid config rejected: %v", err)
 	}
 	for name, cfg := range map[string]LDAPConfig{
-		"missing URL":       {BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})"},
-		"missing bind dn":   {URL: "ldaps://x", BaseDN: "dc=x", UserFilter: "(uid={0})"},
-		"missing base dn":   {URL: "ldaps://x", BindDN: "cn=s", UserFilter: "(uid={0})"},
+		"missing URL":        {BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})"},
+		"missing bind dn":    {URL: "ldaps://x", BaseDN: "dc=x", UserFilter: "(uid={0})"},
+		"missing base dn":    {URL: "ldaps://x", BindDN: "cn=s", UserFilter: "(uid={0})"},
 		"filter without {0}": {URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid=jdoe)"},
-		"bad group mode":    {URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})", GroupMode: "bogus"},
+		"bad group mode":     {URL: "ldaps://x", BindDN: "cn=s", BaseDN: "dc=x", UserFilter: "(uid={0})", GroupMode: "bogus"},
 	} {
 		if _, err := NewLDAPProvider(cfg, store); err == nil {
 			t.Fatalf("%s: expected validation error", name)
