@@ -49,6 +49,14 @@ docker run --rm \
 `LLMP2_LDAP_CA_FILE` kann weiterhin eine zusätzliche CA ausschließlich für LDAP
 konfigurieren; beide CA-Dateien werden dann kombiniert.
 
+### Container-Releases
+
+Jeder gepushte Git-Tag löst [Publish container](.github/workflows/publish-container.yml)
+aus. Der Workflow veröffentlicht denselben Tag als `ghcr.io/mwildt/llmp2:<tag>` und
+`<dockerhub-username>/llmp2:<tag>`. Für GHCR wird das automatische `GITHUB_TOKEN` mit
+`packages: write` verwendet. Für Docker Hub müssen die Actions-Secrets
+`DOCKERHUB_USERNAME` und `DOCKERHUB_TOKEN` hinterlegt sein.
+
 ## API
 
 | Route | Zweck |
