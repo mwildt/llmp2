@@ -2,7 +2,7 @@ const ADMIN_AUTHORITIES = [
   ['admin', '*'],
   ['user', 'manage'],
   ['provider', 'read'], ['provider', 'manage'],
-  ['model', 'read'], ['model', 'manage'], ['model', '*'], ['model', 'use'],
+  ['model', 'read'], ['model', 'manage'], ['model', '*'],
   ['router', 'read'], ['router', 'manage'],
   ['role', 'read'], ['role', 'manage'],
   ['price', 'read'], ['price', 'manage'],

@@ -528,7 +528,7 @@ class AdminApp extends LitElement {
     const groupByType = {};
     for (const e of this.inventory || []) (groupByType[e.type] = groupByType[e.type] || []).push(e);
     return html`
-      <ll-card heading="Rolle anlegen">
+      ${this.can('role', 'manage') ? html`<ll-card heading="Rolle anlegen">
         <form class="inline" @submit=${this.createRole}>
           <ll-input label="Name (z.B. Projekt_x, Entwickler)" @ll-input=${(e) => (this.newRole = { ...this.newRole, name: e.detail })}></ll-input>
           <div>
@@ -542,16 +542,16 @@ class AdminApp extends LitElement {
           </div>
           <ll-button type="primary" submit>Anlegen</ll-button>
         </form>
-      </ll-card>
+      </ll-card>` : ''}
       <ll-card heading="Rollen">
         <ll-table
           .columns=${[{ key: 'name', label: 'Name' }, { key: 'authorities', label: 'Authorities' }, { key: 'actions', label: '' }]}
           .rows=${(this.roles || []).map((r) => ({
             name: r.name,
             authorities: (r.authorities || []).join(', ') || '–',
-            actions: html`<ll-button @ll-click=${() => this.editRoleAuthorities(r)}>Rechte</ll-button>
+            actions: this.can('role', 'manage') ? html`<ll-button @ll-click=${() => this.editRoleAuthorities(r)}>Rechte</ll-button>
               <ll-button @ll-click=${() => this.editGrants(r)}>Freigaben</ll-button>
-              <ll-button type="danger" @ll-click=${() => this.deleteRole(r)}>Löschen</ll-button>`,
+              <ll-button type="danger" @ll-click=${() => this.deleteRole(r)}>Löschen</ll-button>` : '',
           }))}>
         </ll-table>
         <p class="muted">Rollen sind Namen mit Authorities. Welches Modell, welcher Provider oder Router einer Rolle gehört, wird über „Freigaben“ gepflegt.</p>
@@ -594,7 +594,7 @@ class AdminApp extends LitElement {
 
   renderProviders() {
     return html`
-      <ll-card heading="Provider">
+      ${this.can('provider', 'manage') ? html`<ll-card heading="Provider">
         ${this.showProviderForm
           ? html`<form class="grid" @submit=${this.createProvider}>
           <ll-input label="Name (eindeutig)" @ll-input=${(e) => (this.newProvider = { ...this.newProvider, name: e.detail })}></ll-input>
@@ -617,7 +617,7 @@ class AdminApp extends LitElement {
           : html`<div class="card-actions">
               <ll-button type="primary" @ll-click=${() => (this.showProviderForm = true)}>+ Provider anlegen</ll-button>
             </div>`}
-      </ll-card>
+      </ll-card>` : ''}
       <ll-card heading="Provider (Übersicht)">
         <ll-table
           .columns=${[{ key: 'name', label: 'Name' }, { key: 'slug', label: 'Kürzel' }, { key: 'base_url', label: 'Base-URL' },
@@ -627,8 +627,8 @@ class AdminApp extends LitElement {
             key: p.api_key_set ? 'gesetzt' : '–',
             rpm: p.rpm || '∞',
             status: p.enabled ? 'aktiv' : 'deaktiviert',
-            actions: html`<ll-button @ll-click=${() => this.toggleProvider(p)}>${p.enabled ? 'Deaktivieren' : 'Aktivieren'}</ll-button>
-              <ll-button type="danger" @ll-click=${() => this.deleteProvider(p)}>Löschen</ll-button>`,
+            actions: this.can('provider', 'manage') ? html`<ll-button @ll-click=${() => this.toggleProvider(p)}>${p.enabled ? 'Deaktivieren' : 'Aktivieren'}</ll-button>
+              <ll-button type="danger" @ll-click=${() => this.deleteProvider(p)}>Löschen</ll-button>` : '',
           }))}>
         </ll-table>
       </ll-card>
@@ -637,7 +637,7 @@ class AdminApp extends LitElement {
 
   renderModels() {
     return html`
-      <ll-card heading="Modell onboarden">
+      ${this.can('model', 'manage') ? html`<ll-card heading="Modell onboarden">
         ${this.showModelForm
           ? html`<form class="grid" @submit=${this.onboardModel}>
           <ll-select label="Provider"
@@ -660,7 +660,7 @@ class AdminApp extends LitElement {
           : html`<div class="card-actions">
               <ll-button type="primary" @ll-click=${() => (this.showModelForm = true)}>+ Modell onboarden</ll-button>
             </div>`}
-      </ll-card>
+      </ll-card>` : ''}
       <ll-card heading="Modelle (Übersicht)">
         <ll-table
           .columns=${[{ key: 'public_name', label: 'Öffentlicher Name' }, { key: 'upstream_model', label: 'Upstream-Modell' },
@@ -674,8 +674,8 @@ class AdminApp extends LitElement {
               provider: (this.providers || []).find((p) => p.id === m.provider_id)?.name || m.provider_id,
               status: m.enabled ? 'aktiv' : 'deaktiviert',
               health: html`<span class="badge ${(h?.status) || 'stable'}">${(h?.status) || 'stable'}</span>`,
-              actions: html`<ll-button @ll-click=${() => this.resetHealth(m)}>Health-Reset</ll-button>
-                <ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>`,
+              actions: html`${this.can('health', 'manage') ? html`<ll-button @ll-click=${() => this.resetHealth(m)}>Health-Reset</ll-button>` : ''}
+                ${this.can('model', 'manage') ? html`<ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>` : ''}`,
             };
           })}>
         </ll-table>
@@ -686,7 +686,7 @@ class AdminApp extends LitElement {
 
   renderVMs() {
     return html`
-      <ll-card heading="Router (virtuelles Modell)">
+      ${this.can('router', 'manage') ? html`<ll-card heading="Router (virtuelles Modell)">
         ${this.showVMForm
           ? html`<form class="grid" @submit=${this.createVM}>
               <ll-input label="Öffentlicher Name" @ll-input=${(e) => (this.newVM = { ...this.newVM, publicName: e.detail })}></ll-input>
@@ -707,7 +707,7 @@ class AdminApp extends LitElement {
           : html`<div class="card-actions">
               <ll-button type="primary" @ll-click=${() => (this.showVMForm = true)}>+ Router anlegen</ll-button>
             </div>`}
-      </ll-card>
+      </ll-card>` : ''}
       <ll-card heading="Router (Übersicht)">
         <ll-table
           .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
@@ -719,7 +719,7 @@ class AdminApp extends LitElement {
               return (m ? m.public_name : mid) + ' (' + ((h?.status) || 'stable') + ')';
             }).join(', '),
             status: vm.enabled ? 'aktiv' : 'deaktiviert',
-            actions: html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>`,
+            actions: this.can('router', 'manage') ? html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>` : '',
           }))}>
         </ll-table>
         <p class="muted">Ein Router bündelt mehrere Modelle unter einem öffentlichen Namen: Round-Robin-Verteilung, bei Ausfall (Fehler/429/5xx) Failover auf das nächste Modell, max. 3 Versuche.</p>
@@ -729,14 +729,14 @@ class AdminApp extends LitElement {
 
   renderPrices() {
     return html`
-      <ll-card heading="Preis setzen (pro 1M Tokens)">
+      ${this.can('price', 'manage') ? html`<ll-card heading="Preis setzen (pro 1M Tokens)">
         <form class="grid" @submit=${this.setPrice}>
           <ll-input label="Modell" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, model: e.detail })}></ll-input>
           <ll-input label="Prompt / 1M" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, promptPer1m: e.detail })}></ll-input>
           <ll-input label="Completion / 1M" @ll-input=${(e) => (this.newPrice = { ...this.newPrice, completionPer1m: e.detail })}></ll-input>
           <ll-button type="primary" submit>Speichern</ll-button>
         </form>
-      </ll-card>
+      </ll-card>` : ''}
       <ll-card heading="Preise">
         <ll-table
           .columns=${[{ key: 'model', label: 'Modell' }, { key: 'prompt', label: 'Prompt / 1M' }, { key: 'completion', label: 'Completion / 1M' }]}
