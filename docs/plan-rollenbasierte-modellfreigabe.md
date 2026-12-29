@@ -10,9 +10,24 @@ seiner Rollen freigegeben sind.
 
 ```
 Role {
-  ID        string
-  Name      string        // eindeutig
-  Resources []ResourceRef // zugewiesene Ressourcen
+  ID   string
+  Name string  // eindeutig, z.B. "Projekt_x", "Entwickler"
+}
+```
+
+- **Das Auth-Modul kennt keine Modelle, Provider oder virtuellen Modelle.**
+  Eine Rolle ist nur ein benanntes Set-Mitgliedschafts-Objekt.
+- Event-Sourcing: `RoleCreated`, `RoleChanged` (Umbenennung), `RoleRemoved`
+  als Aggregate `role`. Keine Geheimnisse in Payloads.
+- User bekommt Rollen: `UserRolesChanged` am User-Aggregat
+  (`user.Authorities` bleibt für funktionale Rechte; neue Liste `user.RoleIDs`).
+
+### Ressourcen-Zuordnung (Aggregate im Proxy-Modul)
+
+```
+RoleGrant {
+  RoleID   string        // opake Rollen-ID aus dem Auth-Modul
+  Resources []ResourceRef
 }
 
 ResourceRef {
@@ -21,19 +36,15 @@ ResourceRef {
 }
 ```
 
-- Rolle = reine Zuordnungsliste, keine eigenen Rechte-Strings. Funktionale
-  Rechte bleiben Authorities (`admin:*`, `key:manage`, `stats:all`, `model:use`).
-- Event-Sourcing: `RoleCreated`, `RoleChanged` (Ressourcen geändert), `RoleRemoved`
-  als Aggregate `role`. Keine Geheimnisse in Payloads (Rollen enthalten keine).
-- User bekommt Rollen: `RoleAssigned`/`RoleRemoved` am User-Aggregat
-  (`user.Authorities` bleibt für funktionale Rechte; neue Liste `user.RoleIDs`).
+- Der Proxy speichert, **welche Ressourcen eine Rollen-ID freigibt** – er
+  kennt weder Rollennamen noch Nutzer. Das Auth-Modul speichert, **welcher
+  User welche Rollen-ID hat** – es kennt keine Ressourcen. Der Join passiert
+  zur Laufzeit im Catalog-Hook (User-Objekt enthält RoleIDs).
 
 ### Besitz der Daten
 
-- **Auth-Modul** besitzt Rollen und User-Rollenzuordnung.
-- **Proxy-Modul** besitzt das Ressourcen-Inventar (Provider, Modelle,
-  virtuelle Modelle). Dem Auth-Modell sind die IDs opak; es speichert nur
-  `(type, id)`-Referenzen.
+- **Auth-Modul**: Rollen (Name) + User-Rollenzuordnung.
+- **Proxy-Modul**: Ressourcen-Inventar + RoleGrants (Rollen-ID → Ressourcen).
 
 ## 2. Berechnung der nutzbaren Modelle (Effective Models)
 
@@ -75,9 +86,10 @@ effectiveModels(user) =
 
 | Route | Zweck |
 |---|---|
-| `GET/POST /api/admin/roles` | Rollen listen/anlegen (Name, Resources) |
-| `PUT/DELETE /api/admin/roles/{id}` | Ressourcen ändern / Rolle löschen |
-| `GET /api/admin/roles/inventory` | Ressourcen-Inventar des Proxy (type, id, name) für die UI |
+| `GET/POST /api/admin/roles` | Rollen listen/anlegen (nur Name) |
+| `PUT/DELETE /api/admin/roles/{id}` | Rolle umbenennen / löschen |
+| `GET /api/admin/roles/{id}/grants`, `PUT` | Ressourcen-Zuordnung der Rolle (Proxy) |
+| `GET /api/admin/inventory` | Ressourcen-Inventar des Proxy für die UI |
 | `PUT /api/admin/users/{id}/roles` | Rollen eines Users setzen |
 
 Audit-Events für alle Änderungen. Nach Rollen-/User-Rollen-Änderungen wird der
@@ -86,10 +98,12 @@ generalisiert zu „InvalidateKeyCache").
 
 ### Interne Verträge
 
-- `auth.Service.SetModelCatalog(fn)` bleibt der Enforce-Punkt; das fn holt
-  Rollen des Users aus dem Auth-Store und das Inventar aus dem Proxy-Config.
-- `proxy.ConfigService` bekommt `Inventory() []Resource` und fällt zurück auf
-  `ModelsForGroups` → neue Methode `ResolveUserModels(roleRefs []ResourceRef)`.
+- `auth.Service.SetModelCatalog(fn)` bleibt der Enforce-Punkt; das fn erhält
+  den User (mit RoleIDs) und löst im Proxy-Config auf:
+  `ResolveRoleModels(user.RoleIDs)`.
+- Entschieden: keine Rollen-Hierarchie; keine Gruppen-Migration (Gruppen-Pfad
+  wird hart entfernt); Key-Whitelist bleibt die Feinsteuerung pro Key – bei
+  jedem Request wird geprüft, ob das Modell (noch) erlaubt ist.
 
 ## 4. UI (Admin-SPA)
 
