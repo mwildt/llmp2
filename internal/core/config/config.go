@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config holds all runtime configuration for the llmp2 binary.
@@ -44,6 +45,10 @@ type Config struct {
 	UpstreamModels  []string
 
 	WebDir string // web root with apps/, vendor/ and packages/ (no build step)
+
+	UsageRetention time.Duration
+	AuditRetention time.Duration
+	EventRetention time.Duration
 }
 
 // FromEnv builds a Config from environment variables with defaults.
@@ -77,6 +82,9 @@ func FromEnv() Config {
 		UpstreamAPIKey:        envOr("LLMP2_UPSTREAM_API_KEY", ""),
 		UpstreamModels:        envList("LLMP2_UPSTREAM_MODELS", nil),
 		WebDir:                envOr("LLMP2_WEB_DIR", "./web"),
+		UsageRetention:        envDuration("LLMP2_USAGE_RETENTION", 30*24*time.Hour),
+		AuditRetention:        envDuration("LLMP2_AUDIT_RETENTION", 90*24*time.Hour),
+		EventRetention:        envDuration("LLMP2_EVENT_RETENTION", 90*24*time.Hour),
 	}
 }
 
@@ -156,6 +164,15 @@ func splitComma(s string) []string {
 		cur += string(r)
 	}
 	return append(parts, cur)
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	if value := os.Getenv(key); value != "" {
+		if parsed, err := time.ParseDuration(value); err == nil && parsed >= 0 {
+			return parsed
+		}
+	}
+	return def
 }
 
 // envInt is kept for future numeric settings.

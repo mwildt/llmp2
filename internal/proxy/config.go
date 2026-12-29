@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -170,6 +171,10 @@ func NewMemoryConfig() *ConfigService {
 }
 
 // Close releases the store's resources.
+func (cs *ConfigService) Events() eventstore.Store {
+	return cs.events
+}
+
 func (cs *ConfigService) Close() error {
 	if cs.db == nil {
 		return nil
@@ -207,6 +212,7 @@ func (cs *ConfigService) rebuild() error {
 		}
 		p.Enabled = enabled == 1
 		cs.providers[p.ID] = p
+		cs.observeID(p.ID)
 	}
 	rows.Close()
 	srows, err := cs.db.Query(`SELECT provider_id, api_key FROM provider_secrets`)
@@ -240,6 +246,7 @@ func (cs *ConfigService) rebuild() error {
 		m.Enabled = enabled == 1
 		cs.models[m.ID] = m
 		cs.modelsByName[m.PublicName] = m.ID
+		cs.observeID(m.ID)
 	}
 	mrows.Close()
 	vrows, err := cs.db.Query(`SELECT id, public_name, members, allowed_groups, enabled FROM virtual_models`)
@@ -258,6 +265,7 @@ func (cs *ConfigService) rebuild() error {
 		vm.Enabled = enabled == 1
 		cs.virtualModels[vm.ID] = vm
 		cs.vmByName[vm.PublicName] = vm.ID
+		cs.observeID(vm.ID)
 	}
 	vrows.Close()
 	grows, err := cs.db.Query(`SELECT role_id, resources FROM role_grants`)
@@ -276,6 +284,14 @@ func (cs *ConfigService) rebuild() error {
 		cs.roleGrants[roleID] = parsed
 	}
 	return nil
+}
+
+func (cs *ConfigService) observeID(id string) {
+	parts := strings.Split(id, "_")
+	n, err := strconv.Atoi(parts[len(parts)-1])
+	if err == nil && n > cs.nextID {
+		cs.nextID = n
+	}
 }
 
 func (cs *ConfigService) appendEvent(evType, aggType, id string, payload []byte) error {
@@ -477,6 +493,9 @@ func (cs *ConfigService) AddModel(providerID string, in ModelInput) (Model, erro
 	if _, dup := cs.modelsByName[publicName]; dup {
 		return Model{}, ErrDuplicateName
 	}
+	if _, dup := cs.vmByName[publicName]; dup {
+		return Model{}, ErrDuplicateName
+	}
 	return cs.upsertModel(id, providerID, publicName, in, true)
 }
 
@@ -494,6 +513,9 @@ func (cs *ConfigService) UpdateModel(id string, in ModelInput) (Model, error) {
 	}
 	if publicName != m.PublicName {
 		if _, dup := cs.modelsByName[publicName]; dup {
+			return Model{}, ErrDuplicateName
+		}
+		if _, dup := cs.vmByName[publicName]; dup {
 			return Model{}, ErrDuplicateName
 		}
 	}

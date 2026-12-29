@@ -9,13 +9,15 @@ import (
 // secrets (password hashes, tokens, key hashes) — those live in the mutable
 // state tables only.
 const (
-	EvUserCreated         = "UserCreated"
-	EvAuthoritiesChanged  = "AuthoritiesChanged"
-	EvUserDeleted         = "UserDeleted"
-	EvAPIKeyCreated       = "ApiKeyCreated"
-	EvAPIKeyRevoked       = "ApiKeyRevoked"
+	EvUserCreated        = "UserCreated"
+	EvUserChanged        = "UserChanged"
+	EvAuthoritiesChanged = "AuthoritiesChanged"
+	EvUserRolesChanged   = "UserRolesChanged"
+	EvUserDeleted        = "UserDeleted"
+	EvAPIKeyCreated      = "ApiKeyCreated"
+	EvAPIKeyRevoked      = "ApiKeyRevoked"
 	EvSessionStarted     = "SessionStarted"
-	EvSessionEnded        = "SessionEnded"
+	EvSessionEnded       = "SessionEnded"
 
 	AggUser    = "user"
 	AggAPIKey  = "api_key"
@@ -24,8 +26,8 @@ const (
 
 // UserCreatedPayload carries the personal data of a new user.
 type UserCreatedPayload struct {
-	Email       string   `json:"email"`
-	Authorities []string `json:"authorities"`
+	Email       string    `json:"email"`
+	Authorities []string  `json:"authorities"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -34,13 +36,23 @@ type AuthoritiesChangedPayload struct {
 	Authorities []string `json:"authorities"`
 }
 
+type UserRolesChangedPayload struct {
+	RoleIDs []string `json:"role_ids"`
+}
+
+type UserChangedPayload struct {
+	Email      string `json:"email"`
+	Provider   string `json:"provider"`
+	ExternalID string `json:"external_id"`
+}
+
 // APIKeyCreatedPayload describes a new key without its hash.
 type APIKeyCreatedPayload struct {
-	OwnerID    string     `json:"owner_id"`
-	Name       string     `json:"name"`
-	Whitelist  []string   `json:"model_whitelist"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
+	OwnerID   string     `json:"owner_id"`
+	Name      string     `json:"name"`
+	Whitelist []string   `json:"model_whitelist"`
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	CreatedAt time.Time  `json:"created_at"`
 }
 
 // SessionStartedPayload records a login (no token material).
@@ -60,10 +72,12 @@ const RedactedEmail = "redacted@gdpr.local"
 
 // anonymizeUserPayload rewrites personal fields of user events in place.
 func anonymizeUserPayload(p []byte) []byte {
-	var uc UserCreatedPayload
-	if err := json.Unmarshal(p, &uc); err == nil && uc.Email != "" {
-		uc.Email = RedactedEmail
-		return marshal(uc)
+	var fields map[string]any
+	if err := json.Unmarshal(p, &fields); err == nil {
+		if email, ok := fields["email"].(string); ok && email != "" {
+			fields["email"] = RedactedEmail
+			return marshal(fields)
+		}
 	}
 	return p
 }

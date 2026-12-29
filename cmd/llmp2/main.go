@@ -4,6 +4,7 @@ package main
 import (
 	"log"
 	"net/http"
+	"time"
 
 	"github.com/mwildt/llmp2/internal/auth"
 	"github.com/mwildt/llmp2/internal/core/config"
@@ -28,6 +29,10 @@ func main() {
 	}
 	defer authStore.Close()
 	authSvc := auth.NewService(authStore)
+	authStore.Events().SetRetention(cfg.EventRetention)
+	if err := authStore.CleanupExpiredSessions(time.Now().UTC()); err != nil {
+		log.Fatalf("session cleanup: %v", err)
+	}
 	switch cfg.AuthProvider {
 	case "local":
 	case "ldap":
@@ -74,8 +79,12 @@ func main() {
 			log.Fatalf("seed provider: %v", err)
 		}
 	}
+	proxyCfg.Events().SetRetention(cfg.EventRetention)
 	proxySvc := proxy.NewServiceWithRootCAs(authSvc, bus, proxyCfg, rootCAs)
-	statsSvc := stats.NewService(bus, cfg.DataDir)
+	statsSvc := stats.NewService(bus, cfg.DataDir, stats.Options{
+		UsageRetention: cfg.UsageRetention,
+		AuditRetention: cfg.AuditRetention,
+	})
 	defer statsSvc.Close()
 
 	srv := httpapi.New(authSvc, proxySvc, statsSvc, bus, cfg.WebDir)

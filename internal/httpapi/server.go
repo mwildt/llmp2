@@ -266,6 +266,7 @@ func (s *Server) handleRevokeKey(w http.ResponseWriter, r *http.Request, u auth.
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
+	s.audit(u.Email, "apikey.revoked", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -348,10 +349,20 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request, a
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "cannot delete yourself"})
 		return
 	}
+	user, ok := s.auth.UserByID(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
 	if err := s.auth.DeleteUser(id); err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 		return
 	}
+	if err := s.stats.DeleteUser(id, user.Email); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.audit(admin.Email, "user.deleted", id)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -528,7 +539,10 @@ func (s *Server) handleSetPrice(w http.ResponseWriter, r *http.Request, _ auth.U
 		return
 	}
 	p.Model = r.PathValue("model")
-	s.stats.SetPrice(p)
+	if err := s.stats.SetPrice(p); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
 	writeJSON(w, http.StatusOK, p)
 }
 

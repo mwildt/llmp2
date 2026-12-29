@@ -36,4 +36,6 @@ type Store interface {
 
 	// Close releases the store's resources.
 	Close() error
+
+	SetRetention(retention time.Duration)
 }

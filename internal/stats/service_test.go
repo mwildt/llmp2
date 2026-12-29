@@ -29,13 +29,13 @@ func TestAggregationByDimension(t *testing.T) {
 	defer svc.Close()
 
 	ts := time.Now().UTC()
-	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Email: "a@x.de", Model: "openai/gpt-4o",
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "openai/gpt-4o",
 		ProviderID: "p1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
 		PromptTokens: 10, TotalTokens: 20, LatencyMS: 100, Status: 200, Timestamp: ts})
-	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Email: "a@x.de", Model: "openai/gpt-4o",
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k1", UserID: "u1", Model: "openai/gpt-4o",
 		ProviderID: "p1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
 		PromptTokens: 5, TotalTokens: 10, LatencyMS: 300, Status: 500, Timestamp: ts})
-	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k2", UserID: "u2", Email: "b@x.de", Model: "ollama/llama3",
+	publishUsage(t, bus, proxy.UsageEvent{KeyID: "k2", UserID: "u2", Model: "ollama/llama3",
 		ProviderID: "p2", ProviderName: "Ollama", UpstreamModel: "llama3",
 		PromptTokens: 1, TotalTokens: 2, LatencyMS: 50, Status: 200, Timestamp: ts})
 
@@ -65,9 +65,9 @@ func TestAggregationByDimension(t *testing.T) {
 		t.Fatalf("gpt aggregate = %+v", gpt)
 	}
 
-	// dimension user: two groups (a@x.de, b@x.de)
+	// dimension user: two pseudonymous groups
 	byUser := waitFor("user")
-	if len(byUser) != 2 || byUser[0].Dim != "a@x.de" || byUser[1].Dim != "b@x.de" {
+	if len(byUser) != 2 || byUser[0].Dim != "u1" || byUser[1].Dim != "u2" {
 		t.Fatalf("dim=user -> %+v", byUser)
 	}
 
@@ -79,7 +79,7 @@ func TestAggregationByDimension(t *testing.T) {
 
 	// user filter
 	own := svc.Aggregates("u2", time.Time{}, "day", "user")
-	if len(own) != 1 || own[0].Dim != "b@x.de" {
+	if len(own) != 1 || own[0].Dim != "u2" {
 		t.Fatalf("user filter -> %+v", own)
 	}
 }
@@ -157,8 +157,7 @@ func TestPersistenceSQLiteAndJSONL(t *testing.T) {
 
 	ts := time.Date(2026, 2, 1, 12, 0, 0, 0, time.UTC)
 	publishUsage(t, bus, proxy.UsageEvent{
-		KeyID: "key_1", UserID: "usr_1", Email: "max@x.de",
-		Model: "openai/gpt-4o", ProviderID: "prv_1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
+		KeyID: "key_1", UserID: "usr_1", Model: "openai/gpt-4o", ProviderID: "prv_1", ProviderName: "OpenAI", UpstreamModel: "gpt-4o",
 		PromptTokens: 11, CompletionTokens: 7, TotalTokens: 18,
 		LatencyMS: 123, Status: 200, Stream: true, Timestamp: ts,
 	})
@@ -183,7 +182,7 @@ func TestPersistenceSQLiteAndJSONL(t *testing.T) {
 		t.Fatal(err)
 	}
 	if rec.Model != "openai/gpt-4o" || rec.ProviderName != "OpenAI" || rec.UpstreamModel != "gpt-4o" ||
-		rec.Email != "max@x.de" || rec.KeyID != "key_1" || rec.UserID != "usr_1" ||
+		rec.KeyID != "key_1" || rec.UserID != "usr_1" ||
 		rec.PromptTokens != 11 || rec.CompletionTokens != 7 || rec.TotalTokens != 18 ||
 		rec.LatencyMS != 123 || rec.Status != 200 || !rec.Stream {
 		t.Fatalf("jsonl record = %+v", rec)
@@ -196,21 +195,21 @@ func TestPersistenceSQLiteAndJSONL(t *testing.T) {
 	}
 	defer db.Close()
 	var (
-		gotUserID, gotEmail, gotKeyID, gotModel, gotProviderID, gotProviderName, gotUpstream string
-		gotPrompt, gotCompletion, gotTotal, gotLatency, gotStatus, gotStream                  int64
+		gotUserID, gotKeyID, gotModel, gotProviderID, gotProviderName, gotUpstream string
+		gotPrompt, gotCompletion, gotTotal, gotLatency, gotStatus, gotStream       int64
 	)
-	err = db.QueryRow(`SELECT user_id, email, key_id, model, provider_id, provider_name, upstream_model,
+	err = db.QueryRow(`SELECT user_id, key_id, model, provider_id, provider_name, upstream_model,
 		prompt_tokens, completion_tokens, total_tokens, latency_ms, status, stream FROM records`).Scan(
-		&gotUserID, &gotEmail, &gotKeyID, &gotModel, &gotProviderID, &gotProviderName, &gotUpstream,
+		&gotUserID, &gotKeyID, &gotModel, &gotProviderID, &gotProviderName, &gotUpstream,
 		&gotPrompt, &gotCompletion, &gotTotal, &gotLatency, &gotStatus, &gotStream)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotUserID != "usr_1" || gotEmail != "max@x.de" || gotKeyID != "key_1" || gotModel != "openai/gpt-4o" ||
+	if gotUserID != "usr_1" || gotKeyID != "key_1" || gotModel != "openai/gpt-4o" ||
 		gotProviderID != "prv_1" || gotProviderName != "OpenAI" || gotUpstream != "gpt-4o" ||
 		gotPrompt != 11 || gotCompletion != 7 || gotTotal != 18 || gotLatency != 123 || gotStatus != 200 || gotStream != 1 {
-		t.Fatalf("sqlite row = %s %s %s %s %s %s %s %d %d %d %d %d %d",
-			gotUserID, gotEmail, gotKeyID, gotModel, gotProviderID, gotProviderName, gotUpstream,
+		t.Fatalf("sqlite row = %s %s %s %s %s %s %d %d %d %d %d %d",
+			gotUserID, gotKeyID, gotModel, gotProviderID, gotProviderName, gotUpstream,
 			gotPrompt, gotCompletion, gotTotal, gotLatency, gotStatus, gotStream)
 	}
 }

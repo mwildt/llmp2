@@ -24,7 +24,6 @@ import (
 type UsageEvent struct {
 	KeyID            string    `json:"key_id"`
 	UserID           string    `json:"user_id"`
-	Email            string    `json:"email"`
 	Model            string    `json:"model"` // public model name
 	ProviderID       string    `json:"provider_id"`
 	ProviderName     string    `json:"provider_name"`
@@ -398,7 +397,6 @@ func (s *Service) emitWithUsage(ctx auth.KeyContext, provider Provider, model Mo
 	ev := UsageEvent{
 		KeyID:         ctx.Key.ID,
 		UserID:        ctx.Owner.ID,
-		Email:         ctx.Owner.Email,
 		Model:         model.PublicName,
 		ProviderID:    provider.ID,
 		ProviderName:  provider.Name,

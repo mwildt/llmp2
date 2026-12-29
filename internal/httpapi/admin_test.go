@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mwildt/llmp2/internal/auth"
 	"github.com/mwildt/llmp2/internal/core/events"
@@ -206,6 +207,26 @@ func TestAuditTrail(t *testing.T) {
 	if actions["login.success"] == 0 || actions["apikey.created"] == 0 || actions["login.failed"] == 0 {
 		t.Fatalf("audit entries = %+v", entries)
 	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	f.do(http.MethodPost, "/api/keys", `{"name":"revoke-me"}`, &created)
+	f.do(http.MethodDelete, "/api/keys/"+created.ID, "", nil)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		f.do(http.MethodGet, "/api/admin/audit", "", &entries)
+		if actions["apikey.revoked"] == 0 {
+			actions = map[string]int{}
+			for _, entry := range entries {
+				actions[entry.Action]++
+			}
+			if actions["apikey.revoked"] > 0 {
+				return
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("revocation was not audited: %+v", entries)
 }
 
 func TestRolesAndModelAccess(t *testing.T) {
@@ -312,7 +333,6 @@ func TestRolesAndModelAccess(t *testing.T) {
 	}
 }
 
-
 func TestProviderKeyValidationAndRemoteModels(t *testing.T) {
 	// mock provider: /models requires the right key
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -346,8 +366,8 @@ func TestProviderKeyValidationAndRemoteModels(t *testing.T) {
 	}
 	// richtiger key -> 200 + sortierte modelliste
 	var res struct {
-		OK     bool                 `json:"ok"`
-		Models []proxy.RemoteModel  `json:"models"`
+		OK     bool                `json:"ok"`
+		Models []proxy.RemoteModel `json:"models"`
 	}
 	if code := f.do(http.MethodPost, "/api/admin/providers/validate", `{"base_url":"`+up.URL+`","api_key":"good-key"}`, &res); code != http.StatusOK {
 		t.Fatalf("validate good key = %d", code)
