@@ -74,14 +74,23 @@ damit ich OpenAI-kompatible Anbieter anbinden kann.
   (Pflicht, Basis für Standard-Modellnamen); der Auth-Key wird nie zurückgegeben
   (nur `api_key_set`) und liegt nie in Event-Payloads; Hot-Reload ohne Neustart.
 
-### PROXY-4: Modelle onboarden und für Gruppen freigeben (Admin)
-Als Admin möchte ich pro Provider Modelle onboarden und für Nutzergruppen freigeben,
-damit nur berechtigte Nutzer die Modelle nutzen können.
+### PROXY-4: Modelle onboarden (Admin)
+Als Admin möchte ich pro Provider Modelle onboarden, damit sie unter einem
+öffentlichen Namen nutzbar werden.
 - Akzeptanz: Ein Modell hat einen Upstream-Namen (an den Provider gesendet) und einen
-  öffentlichen Namen (default: `kürzel/upstream-name`, überschreibbar, eindeutig);
-  die Freigabe erfolgt über Gruppen (`group:<name>`-Authorities am User, `*` = alle);
-  Nutzer ohne passende Gruppe sehen und nutzen das Modell nicht (403 bzw. nicht in
-  `/v1/models`).
+  öffentlichen Namen (default: `kürzel/upstream-name`, überschreibbar, eindeutig).
+
+### AUTH-ROLES: Rollenbasierte Modell-Freigabe (Admin)
+Als Admin möchte ich Rollen (nur Name, z.B. „Projekt_x“) anlegen und ihnen Provider,
+Modelle oder Router freigeben, und Nutzern Rollen zuweisen, damit Nutzer nur die
+Modell ihrer Rollen sehen und nutzen können.
+- Akzeptanz: Rollen leben im Auth-Modul ohne jede Modell-/Provider-Referenz; die
+  Grants (provider | model | virtual_model) liegen im Proxy-Modul, keyed by opaker
+  Rollen-ID (`/api/admin/roles`, `/api/admin/roles/{id}/grants`, `/api/admin/inventory`);
+  Rollen-Zuweisung per `PUT /api/admin/users/{id}/roles` (unbekannte Rollen-IDs werden
+  abgelehnt); Nutzer ohne passende Rolle sehen keine Modelle in `/v1/models` und
+  bekommen 403 beim Chat; eine Key-Whitelist bleibt zusätzlich (per Request geprüft);
+  Rollen-/Grant-Änderungen invalidieren den Key-Cache sofort.
 
 ### PROXY-4b: Virtuelle Modelle (Router) anlegen (Admin)
 Als Admin möchte ich virtuelle Modelle (Router) anlegen, die mehrere geonboardte
@@ -90,7 +99,7 @@ Ausfälle abfangen kann.
 - Akzeptanz: Round-Robin-Verteilung über die Mitglieder; bei Ausfall des
   gewählten Mitglieds (Transportfehler, 429, 5xx) Failover auf das nächste
   Modell, max. 3 Versuche; der öffentliche Name ist eindeutig (ggü. Modellen);
-  Gruppen-Freigabe wie bei Modellen; Nutzung erscheint mit dem tatsächlich
+  Freigabe über Rollen wie bei Modellen; Nutzung erscheint mit dem tatsächlich
   verwendeten Modell/Provider in der Statistik.
 
 ### PROXY-5: Load Balancing & Failover

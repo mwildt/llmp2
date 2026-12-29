@@ -136,8 +136,13 @@ OpenAI-kompatible API nach außen (`/v1/chat/completions`, `/v1/models`, `/v1/em
 - **Provider:** OpenAI-kompatible Upstreams mit eindeutigem Namen, Kürzel (Slug),
   Base-URL und Auth-Key (Geheimnis, nie in Events).
 - **Modelle:** werden pro Provider geonboardet: Upstream-Modellname + öffentlicher
-  Name (default `kürzel/upstream-name`, überschreibbar); Freigabe pro Nutzergruppe
-  (`group:<name>`-Authorities am User, `*` = alle).
+  Name (default `kürzel/upstream-name`, überschreibbar).
+- **Rollenbasierte Freigabe:** Rollen sind reine Namen im Auth-Modul (ohne
+  Modell-/Provider-Referenz); Nutzer tragen `RoleIDs`. Die Zuordnung Rolle →
+  Ressource (provider | model | virtual_model) liegt im Proxy-Modul
+  (keyed by opaker Rollen-ID). Der `/v1/models`-Katalog und die Chat-Freigabe
+  ergeben sich ausschließlich aus den Grants der Rollen des Users; die
+  Key-Whitelist bleibt als Feinsteuerung (per Request geprüft).
   - Throttling (pro Key: RPM/TPM; pro Provider: RPM-Limits)
 - **Streaming (SSE):** Pflicht – Streaming-Antworten werden durchgereicht;
   Retries nur vor dem ersten Token (bzw. bei non-streamed Requests);

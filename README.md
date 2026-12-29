@@ -28,7 +28,8 @@ Env-Seed gesetzt werden (`LLMP2_UPSTREAM_BASE_URL`/`_API_KEY`/`_MODELS`).
 | `GET /api/stats?since=RFC3339&bucket=hour\|day\|week\|month` | Usage-Rollups mit Kosten (admin: alle, user: eigene) |
 | `GET/POST /api/admin/users`, `PUT .../authorities`, `DELETE /{id}` | User-Verwaltung inkl. GDPR-Löschung |
 | `GET/POST/PUT/DELETE /api/admin/providers` | Provider-Verwaltung (Name unique, Kürzel, Base-URL, Auth-Key) |
-| `GET/POST /api/admin/providers/{id}/models`, `PUT/DELETE /api/admin/models/{id}` | Modell-Onboarding (öffentlicher Name default `kürzel/upstream-name`) + Gruppen-Freigabe (`group:<name>`, `*` = alle) |
+| `GET/POST /api/admin/providers/{id}/models`, `PUT/DELETE /api/admin/models/{id}` | Modell-Onboarding (öffentlicher Name default `kürzel/upstream-name`) |
+| `GET/POST/PUT/DELETE /api/admin/roles`, `GET/PUT /api/admin/roles/{id}/grants`, `GET /api/admin/inventory`, `PUT /api/admin/users/{id}/roles` | Rollen (nur Name) + Ressourcen-Freigabe (provider/modell/router) je Rolle; Rollen-Zuweisung je User |
 | `GET/PUT /api/admin/prices/{model}` | Preis/Token je Modell (Kosten-Tracking) |
 | `GET/POST/PUT/DELETE /api/admin/virtual-models` | Router: virtuelle Modelle mit Round-Robin + Failover (max. 3 Versuche) |
 | `GET /api/admin/audit?limit=` | Audit-Trail |
