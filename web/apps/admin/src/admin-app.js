@@ -26,6 +26,11 @@ class AdminApp extends LitElement {
     newModel: { type: Object },
     newModelProvider: { type: String },
     newPrice: { type: Object },
+    roles: { type: Array },
+    inventory: { type: Array },
+    newRole: { type: Object },
+    grantsRole: { type: String }, // rollen-id, deren grants gerade editiert werden
+    grantsDraft: { type: Object }, // { "type:id": true }
   };
 
   static styles = css`
@@ -61,6 +66,11 @@ class AdminApp extends LitElement {
     this.remoteModelsLoading = false;
     this.newModel = {};
     this.newPrice = {};
+    this.roles = [];
+    this.inventory = [];
+    this.newRole = {};
+    this.grantsRole = '';
+    this.grantsDraft = {};
   }
 
   async connectedCallback() {
@@ -78,6 +88,8 @@ class AdminApp extends LitElement {
       models: () => api('/api/admin/models').then((v) => (this.models = v)),
       vms: () => api('/api/admin/virtual-models').then((v) => (this.virtualModels = v)),
       prices: () => api('/api/admin/prices').then((v) => (this.prices = v)),
+      roles: () => api('/api/admin/roles').then((v) => (this.roles = v)),
+      inventory: () => api('/api/admin/inventory').then((v) => (this.inventory = v)),
       audit: () => api('/api/admin/audit?limit=50').then((v) => (this.audit = v)),
     };
     this.error = '';
@@ -114,6 +126,71 @@ class AdminApp extends LitElement {
     if (!confirm(`User ${u.email} endgültig löschen (DSGVO)?`)) return;
     await api('/api/admin/users/' + u.id, { method: 'DELETE' }).catch(() => {});
     await this.load();
+  }
+
+  // --- rollen ---
+  async createRole(e) {
+    e.preventDefault();
+    try {
+      await api('/api/admin/roles', { method: 'POST', body: JSON.stringify({ name: this.newRole.name }) });
+      this.newRole = {};
+      await this.load();
+    } catch (err) { this.error = err.message; }
+  }
+
+  async deleteRole(r) {
+    if (!confirm(`Rolle ${r.name} löschen? Sie wird aus allen Usern entfernt.`)) return;
+    await api('/api/admin/roles/' + r.id, { method: 'DELETE' }).catch(() => {});
+    if (this.grantsRole === r.id) { this.grantsRole = ''; }
+    await this.load();
+  }
+
+  roleNames(user) {
+    return (user.role_ids || []).map((rid) => (this.roles || []).find((r) => r.id === rid)?.name || rid);
+  }
+
+  async setUserRoles(u) {
+    const val = prompt('Rollen (kommagetrennt, z.B. Projekt_x, Entwickler):', this.roleNames(u).join(', '));
+    if (val === null) return;
+    const names = val.split(',').map((x) => x.trim()).filter(Boolean);
+    const ids = [];
+    for (const n of names) {
+      const r = (this.roles || []).find((x) => x.name === n);
+      if (!r) { this.error = `Unbekannte Rolle: ${n}`; await this.load(); return; }
+      ids.push(r.id);
+    }
+    await api('/api/admin/users/' + u.id + '/roles', { method: 'PUT', body: JSON.stringify({ role_ids: ids }) }).catch(() => {});
+    await this.load();
+  }
+
+  async editGrants(r) {
+    if (this.grantsRole === r.id) { this.grantsRole = ''; return; }
+    try {
+      const g = await api('/api/admin/roles/' + r.id + '/grants');
+      const draft = {};
+      for (const ref of g.resources || []) draft[ref.type + ':' + ref.id] = true;
+      this.grantsDraft = draft;
+      this.grantsRole = r.id;
+    } catch (err) { this.error = err.message; }
+  }
+
+  toggleGrant(type, id) {
+    const key = type + ':' + id;
+    const draft = { ...this.grantsDraft };
+    if (draft[key]) delete draft[key]; else draft[key] = true;
+    this.grantsDraft = draft;
+  }
+
+  async saveGrants(e) {
+    e.preventDefault();
+    const resources = Object.keys(this.grantsDraft)
+      .filter((k) => this.grantsDraft[k])
+      .map((k) => { const [type, id] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)]; return { type, id }; });
+    try {
+      await api('/api/admin/roles/' + this.grantsRole + '/grants', { method: 'PUT', body: JSON.stringify({ resources }) });
+      this.grantsRole = '';
+      await this.load();
+    } catch (err) { this.error = err.message; }
   }
 
   // --- providers ---
@@ -215,9 +292,6 @@ class AdminApp extends LitElement {
       await api('/api/admin/virtual-models', { method: 'POST', body: JSON.stringify({
         public_name: this.newVM.publicName,
         members: this.newVM.members || [],
-        allowed_groups: (this.newVM.groups || '').split(',').map((x) => x.trim()).filter(Boolean).length
-          ? (this.newVM.groups || '').split(',').map((x) => x.trim()).filter(Boolean)
-          : ['*'],
       }) });
       this.newVM = {};
       this.showVMForm = false;
@@ -242,25 +316,12 @@ class AdminApp extends LitElement {
       await api('/api/admin/providers/' + this.newModelProvider + '/models', { method: 'POST', body: JSON.stringify({
         upstream_model: this.newModel.upstreamModel,
         public_name: this.newModel.publicName || undefined,
-        allowed_groups: (this.newModel.groups || '').split(',').map((x) => x.trim()).filter(Boolean).length
-          ? (this.newModel.groups || '').split(',').map((x) => x.trim()).filter(Boolean)
-          : ['*'],
       }) });
       this.resetModelForm();
       await this.load();
     } catch (err) { this.error = err.message; }
   }
 
-  async editModel(m) {
-    const groups = prompt('Gruppen (Komma, * = alle):', (m.allowed_groups || []).join(', '));
-    if (groups === null) return;
-    await api('/api/admin/models/' + m.id, { method: 'PUT', body: JSON.stringify({
-      upstream_model: m.upstream_model,
-      public_name: m.public_name,
-      allowed_groups: groups.split(',').map((x) => x.trim()).filter(Boolean),
-    }) }).catch(() => {});
-    await this.load();
-  }
 
   async deleteModel(m) {
     if (!confirm(`Modell ${m.public_name} löschen?`)) return;
@@ -286,10 +347,11 @@ class AdminApp extends LitElement {
     return html`
       <ll-nav email=${this.user?.email || ''} ?isAdmin=${true} current="/admin"
         @ll-logout=${() => this.logout()}></ll-nav>
-      <div class="tabs">${tab('users', 'Users')}${tab('providers', 'Provider')}${tab('models', 'Modelle')}${tab('vm', 'Router')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
+      <div class="tabs">${tab('users', 'Users')}${tab('roles', 'Rollen')}${tab('providers', 'Provider')}${tab('models', 'Modelle')}${tab('vm', 'Router')}${tab('prices', 'Preise')}${tab('audit', 'Audit')}</div>
       <div class="content">
         ${this.error ? html`<div class="error">${this.error}</div>` : ''}
         ${this.tab === 'users' ? this.renderUsers() : ''}
+        ${this.tab === 'roles' ? this.renderRoles() : ''}
         ${this.tab === 'providers' ? this.renderProviders() : ''}
         ${this.tab === 'models' ? this.renderModels() : ''}
         ${this.tab === 'vm' ? this.renderVMs() : ''}
@@ -311,15 +373,60 @@ class AdminApp extends LitElement {
       </ll-card>
       <ll-card heading="Users">
         <ll-table
-          .columns=${[{ key: 'email', label: 'E-Mail' }, { key: 'authorities', label: 'Authorities' }, { key: 'actions', label: '' }]}
+          .columns=${[{ key: 'email', label: 'E-Mail' }, { key: 'authorities', label: 'Authorities' }, { key: 'roles', label: 'Rollen' }, { key: 'actions', label: '' }]}
           .rows=${(this.users || []).map((u) => ({
             email: u.email,
             authorities: (u.authorities || []).join(', '),
+            roles: this.roleNames(u).join(', ') || '–',
             actions: html`<ll-button @ll-click=${() => this.setAuthorities(u)}>Rechte</ll-button>
+              <ll-button @ll-click=${() => this.setUserRoles(u)}>Rollen</ll-button>
               <ll-button type="danger" @ll-click=${() => this.deleteUser(u)}>Löschen</ll-button>`,
           }))}>
         </ll-table>
       </ll-card>
+    `;
+  }
+
+  renderRoles() {
+    const grantLabel = { provider: 'Provider', model: 'Modell', virtual_model: 'Router' };
+    const groupByType = {};
+    for (const e of this.inventory || []) (groupByType[e.type] = groupByType[e.type] || []).push(e);
+    return html`
+      <ll-card heading="Rolle anlegen">
+        <form class="inline" @submit=${this.createRole}>
+          <ll-input label="Name (z.B. Projekt_x, Entwickler)" @ll-input=${(e) => (this.newRole = { ...this.newRole, name: e.detail })}></ll-input>
+          <ll-button type="primary" submit>Anlegen</ll-button>
+        </form>
+      </ll-card>
+      <ll-card heading="Rollen">
+        <ll-table
+          .columns=${[{ key: 'name', label: 'Name' }, { key: 'actions', label: '' }]}
+          .rows=${(this.roles || []).map((r) => ({
+            name: r.name,
+            actions: html`<ll-button @ll-click=${() => this.editGrants(r)}>Freigaben</ll-button>
+              <ll-button type="danger" @ll-click=${() => this.deleteRole(r)}>Löschen</ll-button>`,
+          }))}>
+        </ll-table>
+        <p class="muted">Rollen sind reine Namen. Welches Modell, welcher Provider oder Router einer Rolle gehört, wird über „Freigaben“ gepflegt.</p>
+      </ll-card>
+      ${this.grantsRole ? html`
+      <ll-card heading="Freigaben für ${(this.roles || []).find((r) => r.id === this.grantsRole)?.name}">
+        <form @submit=${this.saveGrants}>
+          ${['provider', 'model', 'virtual_model'].map((type) => groupByType[type] ? html`
+            <label class="muted" style="display:block;margin-bottom:0.35rem">${grantLabel[type]}</label>
+            ${(groupByType[type] || []).map((entry) => html`<label style="display:block;margin-bottom:0.35rem">
+              <input type="checkbox" style="margin-right:0.5rem"
+                .checked=${!!this.grantsDraft[type + ':' + entry.id]}
+                @change=${() => this.toggleGrant(type, entry.id)} />
+              ${entry.name}
+            </label>`)}
+          ` : '')}
+          <div class="card-actions">
+            <ll-button type="danger" @ll-click=${() => (this.grantsRole = '')}>Abbrechen</ll-button>
+            <ll-button type="primary" submit>Speichern</ll-button>
+          </div>
+        </form>
+      </ll-card>` : ''}
     `;
   }
 
@@ -381,7 +488,6 @@ class AdminApp extends LitElement {
             ?disabled=${!this.remoteModels || this.remoteModelsLoading}
             @ll-change=${(e) => (this.newModel = { ...this.newModel, upstreamModel: e.detail })}></ll-select>
           <ll-input label="Öffentlicher Name (leer = kürzel/upstream)" @ll-input=${(e) => (this.newModel = { ...this.newModel, publicName: e.detail })}></ll-input>
-          <ll-input label="Gruppen (Komma, leer = alle)" @ll-input=${(e) => (this.newModel = { ...this.newModel, groups: e.detail })}></ll-input>
           <ll-button type="primary" submit>Onboarden</ll-button>
         </form>
         ${this.remoteModelsError ? html`<div class="error" style="margin-top:0.5rem">${this.remoteModelsError}</div>` : ''}
@@ -396,18 +502,16 @@ class AdminApp extends LitElement {
       <ll-card heading="Modelle (Übersicht)">
         <ll-table
           .columns=${[{ key: 'public_name', label: 'Öffentlicher Name' }, { key: 'upstream_model', label: 'Upstream-Modell' },
-                      { key: 'provider', label: 'Provider' }, { key: 'groups', label: 'Gruppen' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
+                      { key: 'provider', label: 'Provider' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
           .rows=${(this.models || []).map((m) => ({
             public_name: m.public_name,
             upstream_model: m.upstream_model,
             provider: (this.providers || []).find((p) => p.id === m.provider_id)?.name || m.provider_id,
-            groups: (m.allowed_groups || []).join(', '),
             status: m.enabled ? 'aktiv' : 'deaktiviert',
-            actions: html`<ll-button @ll-click=${() => this.editModel(m)}>Gruppen</ll-button>
-              <ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>`,
+            actions: html`<ll-button type="danger" @ll-click=${() => this.deleteModel(m)}>Löschen</ll-button>`,
           }))}>
         </ll-table>
-        <p class="muted">Nutzer erhalten Gruppen über die Authority <code>group:&lt;name&gt;</code> (im Tab Users pflegbar); <code>*</code> gibt ein Modell für alle frei.</p>
+        <p class="muted">Welche Nutzer ein Modell sehen dürfen, wird über Rollen geregelt (Tab „Rollen“).</p>
       </ll-card>
     `;
   }
@@ -427,7 +531,6 @@ class AdminApp extends LitElement {
                   ${m.public_name} <span class="muted">(${m.upstream_model})</span>
                 </label>`)}
               </div>
-              <ll-input label="Gruppen (Komma, leer = alle)" @ll-input=${(e) => (this.newVM = { ...this.newVM, groups: e.detail })}></ll-input>
               <ll-button type="primary" submit>Anlegen</ll-button>
             </form>
             <div class="card-actions">
@@ -439,11 +542,10 @@ class AdminApp extends LitElement {
       </ll-card>
       <ll-card heading="Router (Übersicht)">
         <ll-table
-          .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'groups', label: 'Gruppen' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
+          .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
           .rows=${(this.virtualModels || []).map((vm) => ({
             public_name: vm.public_name,
             members: (vm.members || []).map((mid) => (this.models || []).find((m) => m.id === mid)?.public_name || mid).join(', '),
-            groups: (vm.allowed_groups || []).join(', '),
             status: vm.enabled ? 'aktiv' : 'deaktiviert',
             actions: html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>`,
           }))}>
