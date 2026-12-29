@@ -1,137 +1,135 @@
-# Plan: Rollenbasierte Modell-Freigabe
+# Rollenbasierte Modell-Freigabe
 
-Ziel: Modelle (echte wie virtuelle) und ganze Provider lassen sich **Rollen**
-zuordnen. Ein User sieht und nutzt nur die Modelle, die über mindestens eine
-seiner Rollen freigegeben sind.
+Ziel: Modelle (echte wie virtuelle) und ganze Provider lassen sich **Rollen** zuordnen.
+Ein User sieht und nutzt nur die Modelle, die seine funktionalen Authorities, die Grants
+seiner Rollen und gegebenenfalls die Key-Whitelist gemeinsam erlauben.
 
-## 1. Domänenmodell
+## 1. Domänenmodell (implementiert)
 
-### Rolle (neues Aggregate im Auth-Modul)
+### Rolle im Auth-Modul
 
-```
+```text
 Role {
-  ID   string
-  Name string  // eindeutig, z.B. "Projekt_x", "Entwickler"
+  ID           string
+  Name         string    // eindeutig, z.B. "Projekt_x", "Entwickler"
+  Authorities  []string  // funktionale Rechte, z.B. "model:use", "price:read"
+  CreatedAt    time.Time
 }
 ```
 
-- **Das Auth-Modul kennt keine Modelle, Provider oder virtuellen Modelle.**
-  Eine Rolle ist nur ein benanntes Set-Mitgliedschafts-Objekt.
-- Event-Sourcing: `RoleCreated`, `RoleChanged` (Umbenennung), `RoleRemoved`
-  als Aggregate `role`. Keine Geheimnisse in Payloads.
-- User bekommt Rollen: `UserRolesChanged` am User-Aggregat
-  (`user.Authorities` bleibt für funktionale Rechte; neue Liste `user.RoleIDs`).
+- Das Auth-Modul speichert **keine Ressourcen-IDs** für Modelle, Provider oder Router.
+  Authorities wie `model:use` oder `model:read` sind funktionale Rechte und keine
+  Ressourcen-Zuordnung.
+- `EffectiveAuthorities` vereinigt die direkten Authorities des Users mit denen aller
+  zugewiesenen Rollen. Rollen-Hierarchien gibt es nicht.
+- Domain-Events: `RoleCreated`, `RoleChanged` und `RoleRemoved` am Aggregat `role`.
+  Create und Change enthalten Name und Authorities; beim Anlegen wird `RoleCreated`, beim
+  Update `RoleChanged` geschrieben.
+- User-Rollen werden über `UserRolesChanged` am User-Aggregat protokolliert. Direkte
+  Authorities verwenden weiterhin `AuthoritiesChanged`; Änderungen an E-Mail, Provider oder
+  ExternalID verwenden `UserChanged`. Der Store schreibt nur Events für tatsächlich
+  geänderte Felder.
 
-### Ressourcen-Zuordnung (Aggregate im Proxy-Modul)
+### Ressourcen-Zuordnung im Proxy-Modul
 
-```
+```text
 RoleGrant {
-  RoleID   string        // opake Rollen-ID aus dem Auth-Modul
-  Resources []ResourceRef
+  RoleID     string
+  Resources  []ResourceRef
 }
 
 ResourceRef {
-  Type string  // "provider" | "model" | "virtual_model"
-  ID   string  // provider_id / model_id / virtual_model_id
+  Type  string  // "provider" | "model" | "virtual_model"
+  ID    string  // provider_id / model_id / virtual_model_id
 }
 ```
 
-- Der Proxy speichert, **welche Ressourcen eine Rollen-ID freigibt** – er
-  kennt weder Rollennamen noch Nutzer. Das Auth-Modul speichert, **welcher
-  User welche Rollen-ID hat** – es kennt keine Ressourcen. Der Join passiert
-  zur Laufzeit im Catalog-Hook (User-Objekt enthält RoleIDs).
+- Der Proxy speichert, welche Ressourcen eine Rollen-ID freigibt, aber keine Rollennamen
+  oder Nutzer. Auth speichert, welcher User welche Rollen-ID und welche funktionalen
+  Authorities hat.
+- Der Join passiert über den Model-Catalog-Hook zur Laufzeit.
 
 ### Besitz der Daten
 
-- **Auth-Modul**: Rollen (Name) + User-Rollenzuordnung.
-- **Proxy-Modul**: Ressourcen-Inventar + RoleGrants (Rollen-ID → Ressourcen).
+- **Auth-Modul:** Rollen (Name + Authorities), User, direkte Authorities und User-Rollen.
+- **Proxy-Modul:** Ressourcen-Inventar und RoleGrants (Rollen-ID → Ressourcen).
 
 ## 2. Berechnung der nutzbaren Modelle (Effective Models)
 
-Der Proxy kennt das Inventar, das Auth-Modul die Rollen eines Users.
-Auflösung im bestehenden Catalog-Hook (keine neue Abhängigkeitsrichtung):
-
 ```
 effectiveModels(user) =
-  für jede Rolle r des Users:
-    für jede ResourceRef in r.Resources:
-      "provider"       → alle enabled Modelle dieses Providers (öffentl. Namen)
-      "model"          → dieses Modell (öffentl. Name), falls enabled
-      "virtual_model"  → dieses virtuelle Modell (öffentl. Name), falls enabled
-  vereinigung, gefiltert auf model:use-Authority des Users
+  wenn keine der Authorities model:use, model:* oder admin:* vorhanden ist: leere Menge
+  wenn admin:*: alle öffentlichen, aktivierten Modell-/Router-Namen
+  sonst: Vereinigung der Ressourcen aus allen RoleGrants der User-Rollen
+
+provider       → alle enabled Modelle dieses Providers (öffentliche Namen)
+model          → dieses Modell (öffentlicher Name), falls enabled
+virtual_model  → dieser Router (öffentlicher Name), falls enabled
 ```
 
-- Ein Provider-Grant wirkt automatisch auch auf **später geonboardete** Modelle
-  des Providers (Ressource ist der Provider, nicht der Modell-Snapshot).
-- Router-Grant gibt nur den öffentlichen Namen des Routers frei, nicht
-  automatisch seine Member (Member sind über den Router nutzbar, erscheinen
-  aber nicht einzeln in `/v1/models`). Wer ein Member direkt nutzen will,
-  braucht ein Modell- oder Provider-Grant.
-- Enforced an denselben Stellen wie bisher: `/v1/models` (Key-Katalog) und
-  `POST /v1/chat/completions` (`CanUseModel` auf dem Key-Whitelist-Kontext).
-  API-Keys bleiben Subsets der nutzbaren Modelle des Owners – daran ändert
-  sich nichts.
+- Ein Provider-Grant wirkt automatisch auch auf später onboardete Modelle des Providers.
+- `model:*` ist ein funktionaler Wildcard und ersetzt keine Ressourcen-Grants. Nur `admin:*`
+  umgeht die Rollen-Grants beim Modell-Katalog.
+- Ein Router-Grant gibt nur den öffentlichen Namen des Routers frei, nicht automatisch seine
+  Member. Für direkte Member-Aufrufe ist ein Modell- oder Provider-Grant nötig.
+- Nutzer ohne passende Rolle sehen keine Modelle; der Bootstrap-Admin mit `admin:*` sieht alle.
+- Die alten `AllowedGroups`- und `group:<name>`-Pfade sind entfernt.
 
-### Ablösung der Gruppen
+### Enforcement und Key-Whitelist
 
-- `AllowedGroups` an Modellen/virtuellen Modellen und `group:<x>`-Authorities
-  werden durch Rollen **abgelöst** (einfacher Wechsel, Dev-Stadium: keine
-  Datenmigration; Felder fallen weg bzw. werden ignoriert).
-- Nutzer ohne Rollen (aber mit `model:use`) sehen keine Modelle mehr.
-  Der Bootstrap-Admin erhält implizit alles (sein `admin:*` bypass bleibt).
+- `/v1/models` und `POST /v1/chat/completions` verwenden dieselbe aktuelle Prüfung.
+- Eine leere Key-Whitelist bedeutet alle derzeit für den Owner nutzbaren Modelle. Eine
+  nicht-leere Whitelist muss eine Teilmenge davon sein und wird beim Erstellen validiert.
+- `CheckKey` schneidet eine gespeicherte Whitelist mit den aktuellen Owner-Modellen. Beim
+  Chat prüft `CanUseModel` zusätzlich den aktuell geladenen Owner, seine effektiven
+  Authorities und die aktuellen Grants. Ein alter Cache-Eintrag kann entzogene Rechte daher
+  nicht weiter verlängern.
+- User-, Rollen-, Authority- und RoleGrant-Änderungen invalidieren den Key-Cache zusätzlich.
 
-## 3. Schnittstellen
+## 3. Schnittstellen (implementiert)
 
-### Admin-API (neu)
+### Admin-API
 
-| Route | Zweck |
-|---|---|
-| `GET/POST /api/admin/roles` | Rollen listen/anlegen (nur Name) |
-| `PUT/DELETE /api/admin/roles/{id}` | Rolle umbenennen / löschen |
-| `GET /api/admin/roles/{id}/grants`, `PUT` | Ressourcen-Zuordnung der Rolle (Proxy) |
-| `GET /api/admin/inventory` | Ressourcen-Inventar des Proxy für die UI |
-| `PUT /api/admin/users/{id}/roles` | Rollen eines Users setzen |
+| Route | Berechtigung | Zweck |
+|---|---|---|
+| `GET /api/admin/roles` | `role:read` oder `user:manage` | Rollen für Verwaltung beziehungsweise Zuweisung listen |
+| `POST /api/admin/roles`, `PUT/DELETE /api/admin/roles/{id}` | `role:manage` | Rollen mit Name und Authorities anlegen/ändern/löschen |
+| `GET /api/admin/roles/{id}/grants` | `role:read` | Ressourcen-Zuordnung lesen |
+| `PUT /api/admin/roles/{id}/grants` | `role:manage` | Ressourcen-Zuordnung setzen |
+| `GET /api/admin/inventory` | `role:read` | Ressourcen-Inventar des Proxy lesen |
+| `PUT /api/admin/users/{id}/roles` | `user:manage` | Rollen eines Users setzen; unbekannte IDs ablehnen |
 
-Audit-Events für alle Änderungen. Nach Rollen-/User-Rollen-Änderungen wird der
-Key-Cache invalidiert (bereits vorhanden: `OnKeyRevoked`-Mechanismus wird
-generalisiert zu „InvalidateKeyCache").
+`admin:*` ist jeweils ein Full-Admin-Bypass. Die HTTP-Schicht schreibt Audit-Einträge für
+Änderungen; diese sind von den Domain-Events im Auth-/Proxy-Event-Store zu unterscheiden.
 
 ### Interne Verträge
 
-- `auth.Service.SetModelCatalog(fn)` bleibt der Enforce-Punkt; das fn erhält
-  den User (mit RoleIDs) und löst im Proxy-Config auf:
-  `ResolveRoleModels(user.RoleIDs)`.
-- Entschieden: keine Rollen-Hierarchie; keine Gruppen-Migration (Gruppen-Pfad
-  wird hart entfernt); Key-Whitelist bleibt die Feinsteuerung pro Key – bei
-  jedem Request wird geprüft, ob das Modell (noch) erlaubt ist.
+- `auth.Service.SetModelCatalog(fn)` registriert den Catalog-Resolver des Proxy.
+- `ConfigService.OnChange` invalidiert bei RoleGrant-Änderungen den Auth-Key-Cache.
+- `auth.Service.CanUseModel` bleibt der Enforcement-Punkt für den einzelnen Modellnamen.
 
-## 4. UI (Admin-SPA)
+## 4. UI (Admin-SPA, implementiert)
 
-1. Neuer Tab **„Rollen"**:
-   - Rolle anlegen (Name), Ressourcen zuordnen als Baum/Checkboxen:
-     Provider (→ darunter alle Modelle), einzelne Modelle, virtuelle Modelle.
-   - Rollen-Übersicht mit Ressourcen (aufgelöst zu Anzeigenamen).
-2. Tab **Users**: stattAuthorities-Textfeld für Rollen ein selects
-   (Multi-Checkbox der Rollen). Authorities-Feld bleibt für funktionale Rechte.
-3. Hinweistext: „Modelle sind nur über Rollen nutzbar."
+1. Tab **„Rollen“** (`role:read`):
+   - Rollen mit Name und Authorities anzeigen.
+   - Bei `role:manage` Rollen anlegen, Authorities ändern, löschen und Ressourcen als
+     Provider-/Modell-/Router-Checkboxen zuordnen.
+2. Tab **„Users“** (`user:manage`):
+   - Rollen per Multi-Checkbox zuweisen; dafür darf die Rollenliste gelesen werden.
+   - Direkte Authorities bleiben ein separates Feld.
+3. Read-only-Benutzer sehen keine Verwaltungsformulare ohne die passende Manage-Authority.
+4. Hinweistext: Modell-Nutzung erfordert funktionale Authorities und Rollen-Grants;
+   `admin:*` ist der Full-Admin-Fall.
 
-## 5. Umsetzung (Commits)
+## 5. Event-Logging und offene Punkte
 
-1. `feat(auth)`: Rollen-Aggregate + User-Rollenzuordnung (Event-Store,
-   SQLite-Projektion, Service-Methoden, Cache-Invalidierung) + Tests
-2. `feat(proxy)`: Inventar + `ResolveUserModels`, Katalog-Hook auf Rollen
-   umstellen, Gruppen-Pfad entfernen + Tests
-3. `feat(httpapi)`: Rollen-/User-Rollen-Endpoints, Audit + E2E-Test
-   (User mit Rolle A sieht nur A-Modelle; Provider-Grant deckt neue Modelle ab;
-   Router-Grant; User ohne Rolle → keine Modelle)
-4. `feat(fe)`: Admin-SPA Tabs „Rollen" + User-Rollen-Zuweisung
-5. `docs`: User Stories (AUTH-4a „Rollen mit Ressourcen", PROXY-4c „Rollen als
-   Freigabe-Mechanismus"), Architektur-Doku, README
+Implementiert ist das Anhängen der oben genannten Domain-Events neben den mutable
+SQLite-Projektionen. **Nicht implementiert und weiterhin offen (OPS-3)** sind ein
+vollständiger Replay der Aggregate, Snapshots, Schema-Versionierung und ein automatischer
+Neuaufbau der Projektionen aus dem Event-Store.
 
-## 6. Offene Punkte (Entscheidungen)
+Bewusst entschieden:
 
-- Soll es ein „Rollen erben Rollen"-Konzept geben? (Vorschlag: nein, YAGNI)
-- Sollen API-Keys zusätzlich pro Key auf Rollen beschnitten werden können?
-  (heute: Whitelist, das bleibt)
-- Gruppe-Migration: hart entfernen oder eine Übergangsversion parallel?
-  (Vorschlag: hart entfernen, Dev-Stadium)
+- Keine Rollen-Vererbung (YAGNI).
+- API-Keys werden weiterhin über eine Modell-Whitelist statt über Rollen pro Key beschränkt.
+- Der alte Gruppen-Pfad wurde ohne parallele Migration entfernt.
