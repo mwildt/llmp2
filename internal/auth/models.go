@@ -7,13 +7,30 @@ import (
 	"time"
 )
 
-// User is a local-db identity.
+// Identity provider names stored on User.Provider.
+const (
+	ProviderLocal = "local"
+	ProviderLDAP  = "ldap"
+)
+
+// providerOrLocal maps an empty provider to the local default.
+func providerOrLocal(p string) string {
+	if p == "" {
+		return ProviderLocal
+	}
+	return p
+}
+
+// User is a local-db identity. Users managed by an external provider (e.g.
+// LDAP) carry Provider/ExternalID and have no local password hash.
 type User struct {
 	ID           string    `json:"id"`
 	Email        string    `json:"email"`
 	PasswordHash []byte    `json:"-"`
 	Authorities  []string  `json:"authorities"`
 	RoleIDs      []string  `json:"role_ids"`
+	Provider     string    `json:"provider"`
+	ExternalID   string    `json:"external_id"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
