@@ -103,8 +103,9 @@ User {
 - `PasswordHash` bleibt bei LDAP-Usern leer; ein lokaler Passwort-Login für
   diese User wird abgelehnt (Provider-Mismatch → `ErrInvalidCredentials`).
 - Matching beim Login: über `ExternalID` (DN), fallback Login-Name/E-Mail.
-- **Synchronisation bei jedem Login ist autoritativ** (entschieden, Abschnitt 8):
-  Was im LDAP entfernt wurde (Gruppenaustritt), wird auch lokal entzogen.
+- **Synchronisation bei jedem Login ist selektiv** (entschieden, Abschnitt 8):
+  Nur gemappte Rollen/Authorities werden LDAP-seitig synchronisiert; lokale
+  Zuweisungen ohne Mapping bleiben erhalten.
 - Bei uid-Login wird die E-Mail des Users aus dem `mail`-Attribut übernommen.
 
 ## 5. Gruppen-Gate und Rollen-Mapping
@@ -116,21 +117,37 @@ User {
   1. LDAP-Gruppen des Users auflösen (direkte Memberships, keine Nested Groups).
   2. Mapping anwenden → Rolle über `GetRoleByName` finden; unbekannte Namen
      werden ignoriert und im Log gewarnt (Rollen bleiben Admin-Aufgabe).
-  3. `SetUserRoles` mit der resultierenden Rollen-Liste aufrufen (ersetzt das
-     bisherige Set = autoritativer Sync, invalidiert den Key-Cache).
+  3. **Selektiver Sync:** Nur Rollen, die in `ROLE_MAPPINGS` vorkommen, werden
+     LDAP-seitig verwaltet. Neuer Rollen-Satz =
+     (bisherige Rollen **ohne** die gemappten Rollen-Namen) ∪ (Rollen aus den
+     Gruppen, in denen der User aktuell Mitglied ist).
+  4. `SetUserRoles` mit der resultierenden Rollen-Liste aufrufen (invalidiert
+     den Key-Cache).
+- **Lokale Zuweisung bleibt möglich:** Admins vergeben Rollen weiterhin manuell
+  (`PUT /api/admin/users/{id}/roles`). Existiert für eine Rolle **kein**
+  LDAP-Mapping, wird sie beim Sync nicht angetastet und nicht automatisch
+  entfernt. Umgekehrt gilt: Eine manuell vergebene Rolle, die **doch** gemappt
+  ist, wird beim nächsten Login entzogen, wenn der User nicht in der Gruppe ist.
 - **Authorities aus Memberships:** `LLMP2_LDAP_AUTHORITY_MAPPINGS` mappt
   Gruppen-DNs zusätzlich auf funktionale Rechte (z.B. `admin:*`); default leer.
-  Auch hier autoritativer Sync.
+  Gleiche selektive Sync-Regel: Nur gemappte Authorities werden LDAP-seitig
+  verwaltet, alle anderen (z.B. manuell vergebene) bleiben erhalten.
 - Modell-Freigabe funktioniert danach über die **bestehenden RoleGrants**
   (`ResolveRoleModels`) — keine Anpassung im Proxy-Modul nötig.
+
+Beispiel: Rolle `Projekt_x` wird lokal zugewiesen und hat kein Mapping →
+bleibt bei jedem Login erhalten. Rolle `Entwickler` ist auf
+`cn=devs,ou=groups,dc=…` gemappt → wird bei Gruppenaustritt beim nächsten
+Login automatisch entzogen.
 
 ## 6. Tests
 
 - LDAP-Zugriffe hinter schmalem Client-Interface kapseln (`Search`, `Bind`,
   `Close`) → Unit-Tests mit In-Memory-Fake, kein echter LDAP-Server nötig.
 - Testfälle: erfolgreicher Login inkl. JIT-Provisioning; falsches Passwort;
-  User nicht in `REQUIRE_GROUP`; Rollen-Mapping beim Login und Entzug beim
-  nächsten Login (autoritativer Sync); Authority-Mapping; unbekannte Rollennamen
+  User nicht in `REQUIRE_GROUP`; Rollen-Mapping beim Login, Entzug bei
+  Gruppenaustritt und **Erhalt lokal vergebener Rollen ohne Mapping**
+  (selektiver Sync); Authority-Mapping analog; unbekannte Rollennamen
   (Warn-Log, kein Abbruch); beide `GROUP_MODE`-Varianten; TLS-Fehler;
   Provider-Mismatch (LDAP-User vs. local-db-Login); Filter-Escaping
   (`{0}`-Substitution).
@@ -144,14 +161,16 @@ User {
 4. `feat(auth)`: JIT-Provisioning + `User`-Erweiterung (`Provider`,
    `ExternalID`) + SQLite-Migration + Tests
 5. `feat(auth)`: Require-Group-Gate + Rollen-/Authority-Mapping
-   (autoritativer Sync) + Tests
+   (selektiver Sync) + Tests
 6. `docs`: `architecture.md` ergänzen, AUTH-8 in `user-stories.md` abhaken,
    README (Env-Variablen, Beispiele OpenLDAP/Active Directory)
 
 ## 8. Entscheidungen (mit Betreiber abgestimmt)
 
-- **Sync-Semantik:** autoritativ — Rollen und Authorities werden bei jedem
-  Login komplett aus dem LDAP neu gesetzt; Gruppenaustritte wirken sofort.
+- **Sync-Semantik:** selektiv — nur Rollen/Authorities **mit** LDAP-Mapping
+  werden bei jedem Login LDAP-seitig synchronisiert (Mitgliedschaft → vergeben,
+  Austritt → entzogen). Lokal vergebene Rollen/Authorities **ohne** Mapping
+  bleiben unangetastet; Admins können weiterhin manuell im Admin-UI zuweisen.
 - **Admin-Rechte:** eigenes `LLMP2_LDAP_AUTHORITY_MAPPINGS` (default leer),
   mappt Gruppen-DNs auf funktionale Rechte wie `admin:*`.
 - **Unbekannte Rollennamen:** ignorieren + Warn-Log, kein Auto-Anlegen.
