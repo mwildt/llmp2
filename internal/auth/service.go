@@ -320,3 +320,96 @@ func hashKey(plaintext string) string {
 func SanitizeBearer(v string) string {
 	return strings.TrimSpace(strings.TrimPrefix(v, "Bearer"))
 }
+
+// --- roles (named membership sets; no resource references here) ---
+
+// CreateRole creates a role. Names must be unique.
+func (s *Service) CreateRole(name string) (Role, error) {
+	if strings.TrimSpace(name) == "" {
+		return Role{}, fmt.Errorf("auth: role name required")
+	}
+	if _, exists := s.store.GetRoleByName(name); exists {
+		return Role{}, fmt.Errorf("auth: role %q already exists", name)
+	}
+	r := Role{ID: newID("role"), Name: name, CreatedAt: time.Now().UTC()}
+	if err := s.store.SaveRole(r); err != nil {
+		return Role{}, err
+	}
+	return r, nil
+}
+
+// UpdateRole renames a role.
+func (s *Service) UpdateRole(id, name string) (Role, error) {
+	r, ok := s.store.GetRole(id)
+	if !ok {
+		return Role{}, ErrNotFound
+	}
+	if strings.TrimSpace(name) == "" {
+		return Role{}, fmt.Errorf("auth: role name required")
+	}
+	if other, exists := s.store.GetRoleByName(name); exists && other.ID != id {
+		return Role{}, fmt.Errorf("auth: role %q already exists", name)
+	}
+	r.Name = name
+	if err := s.store.SaveRole(r); err != nil {
+		return Role{}, err
+	}
+	s.invalidateKeyCache()
+	return r, nil
+}
+
+// DeleteRole removes a role and strips it from all users.
+func (s *Service) DeleteRole(id string) error {
+	if err := s.store.DeleteRole(id); err != nil {
+		return err
+	}
+	for _, u := range s.store.ListUsers() {
+		if contains(u.RoleIDs, id) {
+			roleIDs := make([]string, 0, len(u.RoleIDs))
+			for _, rid := range u.RoleIDs {
+				if rid != id {
+					roleIDs = append(roleIDs, rid)
+				}
+			}
+			u.RoleIDs = roleIDs
+			if err := s.store.UpdateUser(u); err != nil {
+				return err
+			}
+		}
+	}
+	s.invalidateKeyCache()
+	return nil
+}
+
+// ListRoles returns all roles.
+func (s *Service) ListRoles() []Role {
+	return s.store.ListRoles()
+}
+
+// SetUserRoles replaces the role set of a user. Unknown role ids are
+// rejected so stale references cannot accumulate.
+func (s *Service) SetUserRoles(userID string, roleIDs []string) (User, error) {
+	u, ok := s.store.GetUser(userID)
+	if !ok {
+		return User{}, ErrNotFound
+	}
+	for _, rid := range roleIDs {
+		if _, ok := s.store.GetRole(rid); !ok {
+			return User{}, fmt.Errorf("auth: unknown role %q", rid)
+		}
+	}
+	u.RoleIDs = roleIDs
+	if err := s.store.UpdateUser(u); err != nil {
+		return User{}, err
+	}
+	s.invalidateKeyCache()
+	return u, nil
+}
+
+// invalidateKeyCache drops all cached key contexts: allowed models are
+// derived from the user's roles, so role changes invalidate them.
+func (s *Service) invalidateKeyCache() {
+	s.cacheMu.Lock()
+	s.keyCache = map[string]cachedKey{}
+	s.cacheMu.Unlock()
+}

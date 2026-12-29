@@ -67,3 +67,18 @@ func anonymizeUserPayload(p []byte) []byte {
 	}
 	return p
 }
+
+// Role lifecycle events (aggregate "role"). Roles carry no secrets and no
+// resource references – they are just names.
+const (
+	EvRoleCreated = "RoleCreated"
+	EvRoleChanged = "RoleChanged"
+	EvRoleRemoved = "RoleRemoved"
+
+	AggRole = "role"
+)
+
+// RoleCreatedPayload is the payload of EvRoleCreated and EvRoleChanged.
+type RoleCreatedPayload struct {
+	Name string `json:"name"`
+}

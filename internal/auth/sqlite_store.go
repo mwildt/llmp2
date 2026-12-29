@@ -26,7 +26,13 @@ CREATE TABLE IF NOT EXISTS users_projection (
 	id          TEXT PRIMARY KEY,
 	email       TEXT NOT NULL,
 	authorities TEXT NOT NULL,
+	role_ids    TEXT NOT NULL DEFAULT '[]',
 	created_at  TIMESTAMP NOT NULL
+);
+CREATE TABLE IF NOT EXISTS roles_projection (
+	id         TEXT PRIMARY KEY,
+	name       TEXT NOT NULL UNIQUE,
+	created_at TIMESTAMP NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users_projection (email);
 CREATE TABLE IF NOT EXISTS credentials (
@@ -73,6 +79,7 @@ func OpenSqliteStore(dir string) (*SqliteStore, error) {
 	}
 	_, _ = db.Exec(`ALTER TABLE keys_projection ADD COLUMN rpm INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE keys_projection ADD COLUMN tpm INTEGER NOT NULL DEFAULT 0`)
+	_, _ = db.Exec(`ALTER TABLE users_projection ADD COLUMN role_ids TEXT NOT NULL DEFAULT '[]'`)
 	ev, err := eventstore.OpenSqlite(filepath.Join(dir, "auth_events.db"))
 	if err != nil {
 		db.Close()
@@ -98,8 +105,8 @@ func (s *SqliteStore) CreateUser(u User) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO users_projection (id, email, authorities, created_at) VALUES (?, ?, ?, ?)`,
-		u.ID, u.Email, marshal(u.Authorities), u.CreatedAt); err != nil {
+	if _, err := tx.Exec(`INSERT INTO users_projection (id, email, authorities, role_ids, created_at) VALUES (?, ?, ?, ?, ?)`,
+		u.ID, u.Email, marshal(u.Authorities), marshal(u.RoleIDs), u.CreatedAt); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`INSERT INTO credentials (user_id, password_hash) VALUES (?, ?)`, u.ID, u.PasswordHash); err != nil {
@@ -115,8 +122,8 @@ func (s *SqliteStore) CreateUser(u User) error {
 }
 
 func (s *SqliteStore) UpdateUser(u User) error {
-	res, err := s.db.Exec(`UPDATE users_projection SET email = ?, authorities = ? WHERE id = ?`,
-		u.Email, marshal(u.Authorities), u.ID)
+	res, err := s.db.Exec(`UPDATE users_projection SET email = ?, authorities = ?, role_ids = ? WHERE id = ?`,
+		u.Email, marshal(u.Authorities), marshal(u.RoleIDs), u.ID)
 	if err != nil {
 		return err
 	}
@@ -131,8 +138,8 @@ func (s *SqliteStore) UpdateUser(u User) error {
 
 func (s *SqliteStore) scanUserInto(scanner interface{ Scan(...any) error }, loadCred bool) (User, bool, error) {
 	var u User
-	var auths []byte
-	err := scanner.Scan(&u.ID, &u.Email, &auths, &u.CreatedAt)
+	var auths, roleIDs []byte
+	err := scanner.Scan(&u.ID, &u.Email, &auths, &roleIDs, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, false, nil
 	}
@@ -140,6 +147,7 @@ func (s *SqliteStore) scanUserInto(scanner interface{ Scan(...any) error }, load
 		return User{}, false, err
 	}
 	_ = json.Unmarshal(auths, &u.Authorities)
+	_ = json.Unmarshal(roleIDs, &u.RoleIDs)
 	if loadCred {
 		var hash []byte
 		_ = s.db.QueryRow(`SELECT password_hash FROM credentials WHERE user_id = ?`, u.ID).Scan(&hash)
@@ -149,7 +157,7 @@ func (s *SqliteStore) scanUserInto(scanner interface{ Scan(...any) error }, load
 }
 
 func (s *SqliteStore) GetUser(id string) (User, bool) {
-	u, ok, err := s.scanUserInto(s.db.QueryRow(`SELECT id, email, authorities, created_at FROM users_projection WHERE id = ?`, id), true)
+	u, ok, err := s.scanUserInto(s.db.QueryRow(`SELECT id, email, authorities, role_ids, created_at FROM users_projection WHERE id = ?`, id), true)
 	if err != nil || !ok {
 		return User{}, false
 	}
@@ -157,7 +165,7 @@ func (s *SqliteStore) GetUser(id string) (User, bool) {
 }
 
 func (s *SqliteStore) GetUserByEmail(email string) (User, bool) {
-	u, ok, err := s.scanUserInto(s.db.QueryRow(`SELECT id, email, authorities, created_at FROM users_projection WHERE email = ?`, email), true)
+	u, ok, err := s.scanUserInto(s.db.QueryRow(`SELECT id, email, authorities, role_ids, created_at FROM users_projection WHERE email = ?`, email), true)
 	if err != nil || !ok {
 		return User{}, false
 	}
@@ -165,7 +173,7 @@ func (s *SqliteStore) GetUserByEmail(email string) (User, bool) {
 }
 
 func (s *SqliteStore) ListUsers() []User {
-	rows, err := s.db.Query(`SELECT id, email, authorities, created_at FROM users_projection ORDER BY email`)
+	rows, err := s.db.Query(`SELECT id, email, authorities, role_ids, created_at FROM users_projection ORDER BY email`)
 	if err != nil {
 		return nil
 	}
@@ -215,6 +223,75 @@ func (s *SqliteStore) DeleteUser(id string) error {
 		return err
 	}
 	return s.events.Anonymize(AggUser, id, anonymizeUserPayload)
+}
+
+// --- roles ---
+
+func (s *SqliteStore) SaveRole(r Role) error {
+	res, err := s.db.Exec(`INSERT INTO roles_projection (id, name, created_at) VALUES (?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET name = excluded.name`,
+		r.ID, r.Name, r.CreatedAt)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("auth: role save failed")
+	}
+	return s.events.Append(eventstore.Event{
+		AggregateType: AggRole, AggregateID: r.ID, Type: EvRoleChanged,
+		Payload: marshal(RoleCreatedPayload{Name: r.Name}),
+	})
+}
+
+func (s *SqliteStore) DeleteRole(id string) error {
+	res, err := s.db.Exec(`DELETE FROM roles_projection WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return s.events.Append(eventstore.Event{
+		AggregateType: AggRole, AggregateID: id, Type: EvRoleRemoved,
+		Payload: marshal(map[string]time.Time{"at": time.Now().UTC()}),
+	})
+}
+
+func (s *SqliteStore) GetRole(id string) (Role, bool) {
+	var r Role
+	err := s.db.QueryRow(`SELECT id, name, created_at FROM roles_projection WHERE id = ?`, id).
+		Scan(&r.ID, &r.Name, &r.CreatedAt)
+	if err != nil {
+		return Role{}, false
+	}
+	return r, true
+}
+
+func (s *SqliteStore) GetRoleByName(name string) (Role, bool) {
+	var r Role
+	err := s.db.QueryRow(`SELECT id, name, created_at FROM roles_projection WHERE name = ?`, name).
+		Scan(&r.ID, &r.Name, &r.CreatedAt)
+	if err != nil {
+		return Role{}, false
+	}
+	return r, true
+}
+
+func (s *SqliteStore) ListRoles() []Role {
+	rows, err := s.db.Query(`SELECT id, name, created_at FROM roles_projection ORDER BY name`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []Role
+	for rows.Next() {
+		var r Role
+		if err := rows.Scan(&r.ID, &r.Name, &r.CreatedAt); err != nil {
+			return nil
+		}
+		out = append(out, r)
+	}
+	return out
 }
 
 // --- api keys ---

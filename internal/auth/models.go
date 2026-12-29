@@ -13,6 +13,7 @@ type User struct {
 	Email        string    `json:"email"`
 	PasswordHash []byte    `json:"-"`
 	Authorities  []string  `json:"authorities"`
+	RoleIDs      []string  `json:"role_ids"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
@@ -93,4 +94,13 @@ func UserGroups(u User) []string {
 		}
 	}
 	return out
+}
+
+// Role is a named membership set (e.g. "Projekt_x", "Entwickler"). The auth
+// module intentionally knows nothing about models, providers or virtual
+// models – resource grants live in the proxy module, keyed by RoleID.
+type Role struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"` // unique
+	CreatedAt time.Time `json:"created_at"`
 }

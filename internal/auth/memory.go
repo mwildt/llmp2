@@ -9,6 +9,7 @@ import (
 type MemoryStore struct {
 	mu       sync.RWMutex
 	users    map[string]User
+	roles    map[string]Role
 	keys     map[string]APIKey // by hash; keys by id kept in a second index
 	keysByID map[string]APIKey
 	sessions map[string]Session
@@ -18,6 +19,7 @@ type MemoryStore struct {
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		users:    map[string]User{},
+		roles:    map[string]Role{},
 		keys:     map[string]APIKey{},
 		keysByID: map[string]APIKey{},
 		sessions: map[string]Session{},
@@ -144,6 +146,52 @@ func (s *MemoryStore) ListKeys() []APIKey {
 		out = append(out, k)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out
+}
+
+func (s *MemoryStore) SaveRole(r Role) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.roles[r.ID] = r
+	return nil
+}
+
+func (s *MemoryStore) DeleteRole(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.roles[id]; !ok {
+		return ErrNotFound
+	}
+	delete(s.roles, id)
+	return nil
+}
+
+func (s *MemoryStore) GetRole(id string) (Role, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, ok := s.roles[id]
+	return r, ok
+}
+
+func (s *MemoryStore) GetRoleByName(name string) (Role, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, r := range s.roles {
+		if r.Name == name {
+			return r, true
+		}
+	}
+	return Role{}, false
+}
+
+func (s *MemoryStore) ListRoles() []Role {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Role, 0, len(s.roles))
+	for _, r := range s.roles {
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 
