@@ -40,8 +40,9 @@ class UsageApp extends LitElement {
     metric: { type: String },
     aggregates: { type: Array },
     error: { type: String },
-  };
     ready: { type: Boolean },
+  };
+
 
 
   static styles = css`

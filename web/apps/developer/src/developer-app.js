@@ -1,7 +1,5 @@
 import { LitElement, html, css } from 'lit';
 import '@llmp2/design-system';
-import { api, hasAuthority } from './api.js';
-
 class DeveloperApp extends LitElement {
   static properties = {
     user: { type: Object },
@@ -14,8 +12,9 @@ class DeveloperApp extends LitElement {
     testPrompt: { type: String },
     testOutput: { type: String },
     error: { type: String },
-  };
     ready: { type: Boolean },
+  };
+
 
 
   static styles = css`
@@ -155,17 +154,17 @@ class DeveloperApp extends LitElement {
             <span class="muted">Nur jetzt sichtbar – bitte kopieren.</span></div>` : ''}
           <ll-table style="margin-top:1rem"
             .columns=${[
-              { key: 'name', label: 'Name' },
-              { key: 'prefix', label: 'Präfix' },
-              { key: 'status', label: 'Status' },
-              { key: 'action', label: '' },
-            ]}
+      { key: 'name', label: 'Name' },
+      { key: 'prefix', label: 'Präfix' },
+      { key: 'status', label: 'Status' },
+      { key: 'action', label: '' },
+    ]}
             .rows=${(this.keys || []).map((k) => ({
-              name: k.name,
-              prefix: 'sk-llmp2-' + k.prefix + '-…',
-              status: k.revoked ? 'widerrufen' : 'aktiv',
-              action: k.revoked ? '' : html`<ll-button type="danger" @ll-click=${() => this.revoke(k.id)}>Widerrufen</ll-button>`,
-            }))}>
+      name: k.name,
+      prefix: 'sk-llmp2-' + k.prefix + '-…',
+      status: k.revoked ? 'widerrufen' : 'aktiv',
+      action: k.revoked ? '' : html`<ll-button type="danger" @ll-click=${() => this.revoke(k.id)}>Widerrufen</ll-button>`,
+    }))}>
           </ll-table>
         </ll-card>
 
@@ -194,4 +193,6 @@ class DeveloperApp extends LitElement {
     `;
   }
 }
+
+import { api, hasAuthority } from './api.js';
 customElements.define('ll-developer-app', DeveloperApp);

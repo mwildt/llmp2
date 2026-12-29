@@ -51,8 +51,9 @@ class AdminApp extends LitElement {
     authoritiesRole: { type: String }, // rollen-id, deren authorities gerade editiert werden
     authoritiesDraft: { type: Array },
     health: { type: Array },
-  };
     ready: { type: Boolean },
+  };
+
 
 
   static styles = css`
