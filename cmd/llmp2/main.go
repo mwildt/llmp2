@@ -23,6 +23,31 @@ func main() {
 	}
 	defer authStore.Close()
 	authSvc := auth.NewService(authStore)
+	switch cfg.AuthProvider {
+	case "local":
+	case "ldap":
+		ldapProvider, err := auth.NewLDAPProvider(auth.LDAPConfig{
+			URL:               cfg.LDAPURL,
+			BindDN:            cfg.LDAPBindDN,
+			BindPassword:      cfg.LDAPBindPassword,
+			BaseDN:            cfg.LDAPBaseDN,
+			GroupBaseDN:       cfg.LDAPGroupBaseDN,
+			UserFilter:        cfg.LDAPUserFilter,
+			RequireGroups:     cfg.LDAPRequireGroups,
+			GroupMode:         cfg.LDAPGroupMode,
+			RoleMappings:      cfg.LDAPRoleMappings,
+			AuthorityMappings: cfg.LDAPAuthorityMappings,
+			CAFile:            cfg.LDAPCAFile,
+			StartTLS:          cfg.LDAPStartTLS,
+			TLSSkipVerify:     cfg.LDAPTLSSkipVerify,
+		}, authStore)
+		if err != nil {
+			log.Fatalf("ldap provider: %v", err)
+		}
+		authSvc.SetIdentityProvider(ldapProvider)
+	default:
+		log.Fatalf("unknown auth provider %q (want local or ldap)", cfg.AuthProvider)
+	}
 	if err := authSvc.EnsureBootstrapAdmin(cfg.AdminEmail, cfg.AdminPassword); err != nil {
 		log.Fatalf("bootstrap admin: %v", err)
 	}

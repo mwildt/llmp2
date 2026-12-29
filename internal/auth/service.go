@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -24,6 +25,9 @@ var ErrInvalidCredentials = errors.New("auth: invalid credentials")
 type Service struct {
 	store Store
 
+	local    *LocalProvider
+	external IdentityProvider
+
 	cacheMu  sync.RWMutex
 	keyCache map[string]cachedKey
 
@@ -42,7 +46,14 @@ const keyCacheTTL = 5 * time.Second
 
 // NewService returns a Service over the given store.
 func NewService(store Store) *Service {
-	return &Service{store: store, keyCache: map[string]cachedKey{}}
+	return &Service{store: store, local: NewLocalProvider(store), keyCache: map[string]cachedKey{}}
+}
+
+// SetIdentityProvider registers an external identity provider (e.g. LDAP).
+// Local accounts keep authenticating against the local database; only
+// unknown or externally managed logins are delegated to this provider.
+func (s *Service) SetIdentityProvider(p IdentityProvider) {
+	s.external = p
 }
 
 // OnKeyRevoked registers a callback invoked when a key is revoked (used for
@@ -65,6 +76,7 @@ func (s *Service) EnsureBootstrapAdmin(email, password string) error {
 		Email:        email,
 		PasswordHash: hash,
 		Authorities:  BuiltinRoles["admin"],
+		Provider:     ProviderLocal,
 		CreatedAt:    time.Now().UTC(),
 	})
 }
@@ -83,6 +95,7 @@ func (s *Service) CreateUser(email, password string, authorities []string) (User
 		Email:        email,
 		PasswordHash: hash,
 		Authorities:  authorities,
+		Provider:     ProviderLocal,
 		CreatedAt:    time.Now().UTC(),
 	}
 	if err := s.store.CreateUser(u); err != nil {
@@ -91,20 +104,32 @@ func (s *Service) CreateUser(email, password string, authorities []string) (User
 	return u, nil
 }
 
-// Authenticate verifies email/password and creates a browser session.
-func (s *Service) Authenticate(email, password string) (Session, User, error) {
-	u, ok := s.store.GetUserByEmail(email)
-	if !ok {
-		return Session{}, User{}, ErrInvalidCredentials
+// Authenticate verifies login/password and creates a browser session.
+// Local accounts are always verified against the local database; unknown or
+// externally managed logins are delegated to the configured external
+// identity provider (if any).
+func (s *Service) Authenticate(login, password string) (Session, User, error) {
+	var u User
+	var err error
+	if existing, ok := s.store.GetUserByEmail(login); ok && existing.Provider != ProviderLDAP {
+		u, err = s.local.Authenticate(context.Background(), login, password)
+	} else if s.external != nil {
+		u, err = s.external.Authenticate(context.Background(), login, password)
+		if err == nil {
+			// the external sync may have changed roles/authorities
+			s.invalidateKeyCache()
+		}
+	} else {
+		err = ErrInvalidCredentials
 	}
-	if err := bcrypt.CompareHashAndPassword(u.PasswordHash, []byte(password)); err != nil {
-		return Session{}, User{}, ErrInvalidCredentials
+	if err != nil {
+		return Session{}, User{}, err
 	}
 	sess := Session{
-		Token:      newToken(),
-		UserID:     u.ID,
-		CreatedAt:  time.Now().UTC(),
-		ExpiresAt:  time.Now().UTC().Add(24 * time.Hour),
+		Token:     newToken(),
+		UserID:    u.ID,
+		CreatedAt: time.Now().UTC(),
+		ExpiresAt: time.Now().UTC().Add(24 * time.Hour),
 	}
 	if err := s.store.SaveSession(sess); err != nil {
 		return Session{}, User{}, err

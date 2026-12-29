@@ -9,6 +9,7 @@ type Store interface {
 	DeleteUser(id string) error
 	GetUser(id string) (User, bool)
 	GetUserByEmail(email string) (User, bool)
+	GetUserByExternalID(provider, externalID string) (User, bool)
 	ListUsers() []User
 	CountUsers() int
 

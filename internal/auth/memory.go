@@ -86,6 +86,17 @@ func (s *MemoryStore) GetUserByEmail(email string) (User, bool) {
 	return User{}, false
 }
 
+func (s *MemoryStore) GetUserByExternalID(provider, externalID string) (User, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, u := range s.users {
+		if u.Provider == provider && u.ExternalID == externalID {
+			return u, true
+		}
+	}
+	return User{}, false
+}
+
 func (s *MemoryStore) ListUsers() []User {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

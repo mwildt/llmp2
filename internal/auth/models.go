@@ -7,30 +7,47 @@ import (
 	"time"
 )
 
-// User is a local-db identity.
+// Identity provider names stored on User.Provider.
+const (
+	ProviderLocal = "local"
+	ProviderLDAP  = "ldap"
+)
+
+// providerOrLocal maps an empty provider to the local default.
+func providerOrLocal(p string) string {
+	if p == "" {
+		return ProviderLocal
+	}
+	return p
+}
+
+// User is a local-db identity. Users managed by an external provider (e.g.
+// LDAP) carry Provider/ExternalID and have no local password hash.
 type User struct {
 	ID           string    `json:"id"`
 	Email        string    `json:"email"`
 	PasswordHash []byte    `json:"-"`
 	Authorities  []string  `json:"authorities"`
 	RoleIDs      []string  `json:"role_ids"`
+	Provider     string    `json:"provider"`
+	ExternalID   string    `json:"external_id"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
 // APIKey is a chat-proxy credential. Only the hash is stored; the plaintext
 // key is returned exactly once at creation time. RPM/TPM of 0 mean unlimited.
 type APIKey struct {
-	ID              string     `json:"id"`
-	OwnerID         string     `json:"owner_id"`
-	Name            string     `json:"name"`
-	Prefix          string     `json:"prefix"`
-	Hash            string     `json:"-"`
-	ModelWhitelist  []string   `json:"model_whitelist"`
-	RPM             int        `json:"rpm"`
-	TPM             int        `json:"tpm"`
-	ExpiresAt       *time.Time `json:"expires_at,omitempty"`
-	Revoked         bool       `json:"revoked"`
-	CreatedAt       time.Time  `json:"created_at"`
+	ID             string     `json:"id"`
+	OwnerID        string     `json:"owner_id"`
+	Name           string     `json:"name"`
+	Prefix         string     `json:"prefix"`
+	Hash           string     `json:"-"`
+	ModelWhitelist []string   `json:"model_whitelist"`
+	RPM            int        `json:"rpm"`
+	TPM            int        `json:"tpm"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	Revoked        bool       `json:"revoked"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 // KeyContext is the resolved view of an API key used by the chat-proxy for
@@ -43,10 +60,10 @@ type KeyContext struct {
 
 // Session is an authenticated browser session for the SPAs.
 type Session struct {
-	Token      string    `json:"-"`
-	UserID     string    `json:"user_id"`
-	CreatedAt  time.Time `json:"created_at"`
-	ExpiresAt  time.Time `json:"expires_at"`
+	Token     string    `json:"-"`
+	UserID    string    `json:"user_id"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // Roles are named authority sets; the module ships two builtin roles.

@@ -27,6 +27,8 @@ CREATE TABLE IF NOT EXISTS users_projection (
 	email       TEXT NOT NULL,
 	authorities TEXT NOT NULL,
 	role_ids    TEXT NOT NULL DEFAULT '[]',
+	provider    TEXT NOT NULL DEFAULT 'local',
+	external_id TEXT NOT NULL DEFAULT '',
 	created_at  TIMESTAMP NOT NULL
 );
 CREATE TABLE IF NOT EXISTS roles_projection (
@@ -80,6 +82,8 @@ func OpenSqliteStore(dir string) (*SqliteStore, error) {
 	_, _ = db.Exec(`ALTER TABLE keys_projection ADD COLUMN rpm INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE keys_projection ADD COLUMN tpm INTEGER NOT NULL DEFAULT 0`)
 	_, _ = db.Exec(`ALTER TABLE users_projection ADD COLUMN role_ids TEXT NOT NULL DEFAULT '[]'`)
+	_, _ = db.Exec(`ALTER TABLE users_projection ADD COLUMN provider TEXT NOT NULL DEFAULT 'local'`)
+	_, _ = db.Exec(`ALTER TABLE users_projection ADD COLUMN external_id TEXT NOT NULL DEFAULT ''`)
 	ev, err := eventstore.OpenSqlite(filepath.Join(dir, "auth_events.db"))
 	if err != nil {
 		db.Close()
@@ -105,12 +109,14 @@ func (s *SqliteStore) CreateUser(u User) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(`INSERT INTO users_projection (id, email, authorities, role_ids, created_at) VALUES (?, ?, ?, ?, ?)`,
-		u.ID, u.Email, marshal(u.Authorities), marshal(u.RoleIDs), u.CreatedAt); err != nil {
+	if _, err := tx.Exec(`INSERT INTO users_projection (id, email, authorities, role_ids, provider, external_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		u.ID, u.Email, marshal(u.Authorities), marshal(u.RoleIDs), providerOrLocal(u.Provider), u.ExternalID, u.CreatedAt); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO credentials (user_id, password_hash) VALUES (?, ?)`, u.ID, u.PasswordHash); err != nil {
-		return err
+	if len(u.PasswordHash) > 0 {
+		if _, err := tx.Exec(`INSERT INTO credentials (user_id, password_hash) VALUES (?, ?)`, u.ID, u.PasswordHash); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -122,8 +128,8 @@ func (s *SqliteStore) CreateUser(u User) error {
 }
 
 func (s *SqliteStore) UpdateUser(u User) error {
-	res, err := s.db.Exec(`UPDATE users_projection SET email = ?, authorities = ?, role_ids = ? WHERE id = ?`,
-		u.Email, marshal(u.Authorities), marshal(u.RoleIDs), u.ID)
+	res, err := s.db.Exec(`UPDATE users_projection SET email = ?, authorities = ?, role_ids = ?, provider = ?, external_id = ? WHERE id = ?`,
+		u.Email, marshal(u.Authorities), marshal(u.RoleIDs), providerOrLocal(u.Provider), u.ExternalID, u.ID)
 	if err != nil {
 		return err
 	}
@@ -139,7 +145,7 @@ func (s *SqliteStore) UpdateUser(u User) error {
 func (s *SqliteStore) scanUserInto(scanner interface{ Scan(...any) error }, loadCred bool) (User, bool, error) {
 	var u User
 	var auths, roleIDs []byte
-	err := scanner.Scan(&u.ID, &u.Email, &auths, &roleIDs, &u.CreatedAt)
+	err := scanner.Scan(&u.ID, &u.Email, &auths, &roleIDs, &u.Provider, &u.ExternalID, &u.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, false, nil
 	}
@@ -156,8 +162,10 @@ func (s *SqliteStore) scanUserInto(scanner interface{ Scan(...any) error }, load
 	return u, true, nil
 }
 
+const userSelect = `SELECT id, email, authorities, role_ids, provider, external_id, created_at FROM users_projection`
+
 func (s *SqliteStore) GetUser(id string) (User, bool) {
-	u, ok, err := s.scanUserInto(s.db.QueryRow(`SELECT id, email, authorities, role_ids, created_at FROM users_projection WHERE id = ?`, id), true)
+	u, ok, err := s.scanUserInto(s.db.QueryRow(userSelect+` WHERE id = ?`, id), true)
 	if err != nil || !ok {
 		return User{}, false
 	}
@@ -165,7 +173,15 @@ func (s *SqliteStore) GetUser(id string) (User, bool) {
 }
 
 func (s *SqliteStore) GetUserByEmail(email string) (User, bool) {
-	u, ok, err := s.scanUserInto(s.db.QueryRow(`SELECT id, email, authorities, role_ids, created_at FROM users_projection WHERE email = ?`, email), true)
+	u, ok, err := s.scanUserInto(s.db.QueryRow(userSelect+` WHERE email = ?`, email), true)
+	if err != nil || !ok {
+		return User{}, false
+	}
+	return u, true
+}
+
+func (s *SqliteStore) GetUserByExternalID(provider, externalID string) (User, bool) {
+	u, ok, err := s.scanUserInto(s.db.QueryRow(userSelect+` WHERE provider = ? AND external_id = ?`, provider, externalID), true)
 	if err != nil || !ok {
 		return User{}, false
 	}
@@ -173,7 +189,7 @@ func (s *SqliteStore) GetUserByEmail(email string) (User, bool) {
 }
 
 func (s *SqliteStore) ListUsers() []User {
-	rows, err := s.db.Query(`SELECT id, email, authorities, role_ids, created_at FROM users_projection ORDER BY email`)
+	rows, err := s.db.Query(userSelect + ` ORDER BY email`)
 	if err != nil {
 		return nil
 	}
