@@ -4,6 +4,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 )
 
 // Config holds all runtime configuration for the llmp2 binary.
@@ -16,6 +17,25 @@ type Config struct {
 	AdminEmail    string
 	AdminPassword string
 
+	// Auth provider selection: "local" (default) or "ldap". Local accounts
+	// always authenticate locally; external logins use the LDAP provider.
+	AuthProvider string
+
+	// LDAP identity provider settings (used when AuthProvider == "ldap").
+	LDAPURL               string
+	LDAPBindDN            string
+	LDAPBindPassword      string
+	LDAPBaseDN            string
+	LDAPGroupBaseDN       string // optional, defaults to LDAPBaseDN
+	LDAPUserFilter        string // default "(uid={0})", {0} = login name
+	LDAPRequireGroups     []string
+	LDAPGroupMode         string // "memberOf" (default) | "member"
+	LDAPRoleMappings      map[string]string
+	LDAPAuthorityMappings map[string]string
+	LDAPCAFile            string
+	LDAPStartTLS          bool
+	LDAPTLSSkipVerify     bool
+
 	// Optional env seed for one provider; empty = no seed (providers are
 	// created via the admin API instead).
 	UpstreamBaseURL string
@@ -27,17 +47,62 @@ type Config struct {
 
 // FromEnv builds a Config from environment variables with defaults.
 func FromEnv() Config {
-	return Config{
-		ListenAddr:      envOr("LLMP2_LISTEN_ADDR", ":8080"),
-		SessionSecret:   envOr("LLMP2_SESSION_SECRET", "dev-secret-change-me"),
-		DataDir:         envOr("LLMP2_DATA_DIR", "./data"),
-		AdminEmail:      envOr("LLMP2_ADMIN_EMAIL", "admin@localhost"),
-		AdminPassword:   envOr("LLMP2_ADMIN_PASSWORD", "admin"),
-		UpstreamBaseURL: envOr("LLMP2_UPSTREAM_BASE_URL", ""),
-		UpstreamAPIKey:  envOr("LLMP2_UPSTREAM_API_KEY", ""),
-		UpstreamModels:  envList("LLMP2_UPSTREAM_MODELS", nil),
-		WebDir:          envOr("LLMP2_WEB_DIR", "./web"),
+	groupBaseDN := envOr("LLMP2_LDAP_GROUP_BASE_DN", "")
+	if groupBaseDN == "" {
+		groupBaseDN = envOr("LLMP2_LDAP_BASE_DN", "")
 	}
+	return Config{
+		ListenAddr:            envOr("LLMP2_LISTEN_ADDR", ":8080"),
+		SessionSecret:         envOr("LLMP2_SESSION_SECRET", "dev-secret-change-me"),
+		DataDir:               envOr("LLMP2_DATA_DIR", "./data"),
+		AdminEmail:            envOr("LLMP2_ADMIN_EMAIL", "admin@localhost"),
+		AdminPassword:         envOr("LLMP2_ADMIN_PASSWORD", "admin"),
+		AuthProvider:          envOr("LLMP2_AUTH_PROVIDER", "local"),
+		LDAPURL:               envOr("LLMP2_LDAP_URL", ""),
+		LDAPBindDN:            envOr("LLMP2_LDAP_BIND_DN", ""),
+		LDAPBindPassword:      envOr("LLMP2_LDAP_BIND_PASSWORD", ""),
+		LDAPBaseDN:            envOr("LLMP2_LDAP_BASE_DN", ""),
+		LDAPGroupBaseDN:       groupBaseDN,
+		LDAPUserFilter:        envOr("LLMP2_LDAP_USER_FILTER", "(uid={0})"),
+		LDAPRequireGroups:     envListSep("LLMP2_LDAP_REQUIRE_GROUP", ';'),
+		LDAPGroupMode:         envOr("LLMP2_LDAP_GROUP_MODE", "memberOf"),
+		LDAPRoleMappings:      parseMappings(os.Getenv("LLMP2_LDAP_ROLE_MAPPINGS")),
+		LDAPAuthorityMappings: parseMappings(os.Getenv("LLMP2_LDAP_AUTHORITY_MAPPINGS")),
+		LDAPCAFile:            envOr("LLMP2_LDAP_CA_FILE", ""),
+		LDAPStartTLS:          envBool("LLMP2_LDAP_START_TLS", false),
+		LDAPTLSSkipVerify:     envBool("LLMP2_LDAP_TLS_SKIP_VERIFY", false),
+		UpstreamBaseURL:       envOr("LLMP2_UPSTREAM_BASE_URL", ""),
+		UpstreamAPIKey:        envOr("LLMP2_UPSTREAM_API_KEY", ""),
+		UpstreamModels:        envList("LLMP2_UPSTREAM_MODELS", nil),
+		WebDir:                envOr("LLMP2_WEB_DIR", "./web"),
+	}
+}
+
+// envBool parses a boolean environment variable ("1", "true", "yes").
+func envBool(key string, def bool) bool {
+	switch os.Getenv(key) {
+	case "1", "true", "yes":
+		return true
+	case "0", "false", "no":
+		return false
+	default:
+		return def
+	}
+}
+
+// parseMappings parses "<group-dn>=<value>;<group-dn>=<value>" pairs. The
+// split happens at the LAST '=' because DNs themselves contain '='.
+// Invalid pairs (no '=' or empty value) are skipped.
+func parseMappings(v string) map[string]string {
+	out := map[string]string{}
+	for _, pair := range strings.Split(v, ";") {
+		i := strings.LastIndex(pair, "=")
+		if i <= 0 || i == len(pair)-1 {
+			continue
+		}
+		out[pair[:i]] = pair[i+1:]
+	}
+	return out
 }
 
 func envOr(key, def string) string {
@@ -55,6 +120,22 @@ func envList(key string, def []string) []string {
 	var out []string
 	for _, part := range splitComma(v) {
 		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
+// envListSep parses a separated list. DNs contain commas, so semicolon is
+// used as separator for group DN lists.
+func envListSep(key string, sep rune) []string {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(v, string(sep)) {
+		if part = strings.TrimSpace(part); part != "" {
 			out = append(out, part)
 		}
 	}
