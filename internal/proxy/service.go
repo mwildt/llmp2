@@ -5,6 +5,8 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,10 +64,25 @@ type sessionChecker interface {
 
 // NewService builds a chat-proxy service over the given upstream config.
 func NewService(a *auth.Service, bus events.Bus, cfg *ConfigService) *Service {
+	return NewServiceWithRootCAs(a, bus, cfg, nil)
+}
+
+func NewServiceWithRootCAs(a *auth.Service, bus events.Bus, cfg *ConfigService, rootCAs *x509.CertPool) *Service {
+	client := &http.Client{Timeout: 5 * time.Minute}
+	if rootCAs != nil {
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		if transport.TLSClientConfig == nil {
+			transport.TLSClientConfig = &tls.Config{}
+		} else {
+			transport.TLSClientConfig = transport.TLSClientConfig.Clone()
+		}
+		transport.TLSClientConfig.RootCAs = rootCAs
+		client.Transport = transport
+	}
 	s := &Service{
 		auth:    a,
 		bus:     bus,
-		client:  &http.Client{Timeout: 5 * time.Minute},
+		client:  client,
 		config:  cfg,
 		limiter: newThrottle(),
 		health:  NewHealthTracker(HealthOptions{}),

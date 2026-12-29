@@ -7,11 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
+	"github.com/mwildt/llmp2/internal/core/tlsconfig"
 )
 
 // LDAPConfig holds the settings of the LDAP identity provider.
@@ -27,6 +27,7 @@ type LDAPConfig struct {
 	RoleMappings      map[string]string
 	AuthorityMappings map[string]string
 	CAFile            string
+	RootCAs           *x509.CertPool
 	StartTLS          bool
 	TLSSkipVerify     bool
 }
@@ -81,19 +82,22 @@ func NewLDAPProvider(cfg LDAPConfig, store Store) (*LDAPProvider, error) {
 	return p, nil
 }
 
+func (p *LDAPProvider) tlsConfig() *tls.Config {
+	return &tls.Config{
+		InsecureSkipVerify: p.cfg.TLSSkipVerify, //nolint:gosec // explicit dev-only option
+		RootCAs:            p.cfg.RootCAs,
+	}
+}
+
 // dialLDAP connects to the directory, optionally with StartTLS and a custom CA.
 func (p *LDAPProvider) dialLDAP() (ldapConn, error) {
-	tlsCfg := &tls.Config{InsecureSkipVerify: p.cfg.TLSSkipVerify} //nolint:gosec // explicit dev-only option
-	if p.cfg.CAFile != "" {
-		pem, err := os.ReadFile(p.cfg.CAFile)
+	tlsCfg := p.tlsConfig()
+	if tlsCfg.RootCAs == nil && p.cfg.CAFile != "" {
+		rootCAs, err := tlsconfig.LoadRootCAs(p.cfg.CAFile)
 		if err != nil {
 			return nil, fmt.Errorf("auth: ldap ca file: %w", err)
 		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, errors.New("auth: ldap ca file contains no certificates")
-		}
-		tlsCfg.RootCAs = pool
+		tlsCfg.RootCAs = rootCAs
 	}
 	conn, err := ldap.DialURL(p.cfg.URL, ldap.DialWithTLSConfig(tlsCfg))
 	if err != nil {
