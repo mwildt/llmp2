@@ -46,6 +46,10 @@ damit ich verlorene Keys sofort unschädlich machen kann.
 Als Admin möchte ich LDAP als Identity-Provider konfigurieren,
 damit meine User sich mit Bestands-Credentials anmelden.
 - Akzeptanz: Bind-Authentifizierung nur beim Login; Rollen-Mapping konfigurierbar.
+- Umgesetzt: `LLMP2_AUTH_PROVIDER=ldap` mit Bind-Flow (Service-Bind → User-Suche →
+  Require-Group-Gate → User-Bind), TLS/StartTLS, Just-in-Time-Provisioning und
+  selektivem Rollen-/Authority-Sync aus Group-Memberships. Details und
+  Entscheidungen: `docs/plan-ldap-provider.md`.
 
 ### AUTH-9: YAML-Provider (Bootstrap)
 Als Betreiber möchte ich einen initialen Admin per YAML-Datei bootstrapen,

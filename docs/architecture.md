@@ -121,10 +121,13 @@ Zuständig für: User, Rollen, Authorities, API-Keys, Sessions.
   (`sk-llmp2-<prefix>-...`); pro Key: Owner, Subset der eigenen Rechte (Model-Whitelist),
   Expiry, Revoke, optional IP-Scopes. Erstellung nur für sich selbst (oder als Admin
   für andere).
-- **Identity-Provider** (Strategy-Interface, konfigurierbar):
-  1. `local-db` (Implementierung zuerst)
-  2. `ldap` (Bind-Authentifizierung; Session danach lokal, kein Bind pro Request)
-  3. `yaml` (nur Bootstrap/Dev, z.B. Initial-Admin)
+- **Identity-Provider** (Strategy-Interface, konfigurierbar via `LLMP2_AUTH_PROVIDER`):
+  1. `local-db` (Default; lokale Accounts authentifizieren immer lokal)
+  2. `ldap` (umgesetzt: Bind-Authentifizierung nur beim Login, Session danach
+     lokal, kein Bind pro Request; Just-in-Time-Provisioning, Require-Group-Gate,
+     selektiver Rollen-/Authority-Sync aus Group-Memberships – Details:
+     `docs/plan-ldap-provider.md`)
+  3. `yaml` (nur Bootstrap/Dev, z.B. Initial-Admin; geplant)
 - **Session:** HttpOnly-Cookie mit signiertem Token (z.B. PASETO/JWT), von der
   HTTP-Layer geprüft, für alle vier SPAs gültig (gleiche Domain, gemeinsamer
   Cookie-Scope).
@@ -205,4 +208,5 @@ flowchart TD
 3. Chat-Proxy: 1 Upstream (OpenAI), SSE-Streaming, Key-Check, Usage-Events
 4. Usage-Stats: Batch-Writer + erste Rollups
 5. SPAs: Login → Developer → Admin → Monitoring
-6. Erweiterungen: LDAP/YAML-Provider, virtuelle Gruppen mit Priorisierung, Throttling, Kosten-Tracking
+6. Erweiterungen: YAML-Provider, virtuelle Gruppen mit Priorisierung, Throttling, Kosten-Tracking
+   (LDAP-Provider ist umgesetzt, siehe `docs/plan-ldap-provider.md`)

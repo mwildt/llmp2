@@ -55,10 +55,41 @@ curl http://localhost:8080/v1/chat/completions \
 | `LLMP2_SESSION_SECRET` | dev | Session-Secret (prod setzen!) |
 | `LLMP2_DATA_DIR` | `./data` | Datenverzeichnis |
 | `LLMP2_ADMIN_EMAIL` / `LLMP2_ADMIN_PASSWORD` | `admin@localhost`/`admin` | Bootstrap-Admin |
+| `LLMP2_AUTH_PROVIDER` | `local` | Identity-Provider: `local` oder `ldap` |
+| `LLMP2_LDAP_URL` | – | LDAP-URL (`ldaps://…` oder `ldap://` + StartTLS) |
+| `LLMP2_LDAP_BIND_DN` / `LLMP2_LDAP_BIND_PASSWORD` | – | Service-Account für User-/Gruppensuche |
+| `LLMP2_LDAP_BASE_DN` | – | Basis-DN für die User-Suche |
+| `LLMP2_LDAP_GROUP_BASE_DN` | = `BASE_DN` | Optionaler Basis-DN für die Gruppensuche (Modus `member`) |
+| `LLMP2_LDAP_USER_FILTER` | `(uid={0})` | User-Suchfilter; `{0}` = Login-Name (AD: `(sAMAccountName={0})`) |
+| `LLMP2_LDAP_REQUIRE_GROUP` | – | Semikolon-getrennte Gruppen-DNs; nur Mitglieder dürfen sich einloggen |
+| `LLMP2_LDAP_GROUP_MODE` | `memberOf` | Gruppenauflösung: `memberOf` oder `member` (Gruppensuche) |
+| `LLMP2_LDAP_ROLE_MAPPINGS` | – | `<gruppen-dn>=<rolle>`-Paare, `;`-getrennt (Split am letzten `=`); unbekannte Rollen werden mit Warn-Log übersprungen |
+| `LLMP2_LDAP_AUTHORITY_MAPPINGS` | – | `<gruppen-dn>=<authority>`-Paare, `;`-getrennt, z.B. `admin:*` |
+| `LLMP2_LDAP_CA_FILE` | System-CA | Eigene CA für die Zertifikatsprüfung |
+| `LLMP2_LDAP_START_TLS` | `false` | StartTLS am `ldap://`-Port |
+| `LLMP2_LDAP_TLS_SKIP_VERIFY` | `false` | Zertifikatsprüfung aus (nur Dev!) |
 | `LLMP2_UPSTREAM_BASE_URL` | – | Optionaler Env-Seed: Provider-Base-URL (leer = kein Seed) |
 | `LLMP2_UPSTREAM_API_KEY` | – | Optionaler Env-Seed: Auth-Key |
 | `LLMP2_UPSTREAM_MODELS` | – | Optionaler Env-Seed: kommagetrennte Upstream-Modellliste |
 | `LLMP2_WEB_DIR` | `./web` | Web-Root mit `apps/`, `vendor/`, `packages/` (kein Build-Schritt) |
+
+### LDAP-Login (AUTH-8)
+
+Mit `LLMP2_AUTH_PROVIDER=ldap` authentifizieren sich unbekannte und extern
+verwaltete Logins gegen ein LDAP-Verzeichnis (Bind nur beim Login, Session
+danach lokal, kein Bind pro Request). Lokale Accounts (z.B. Bootstrap-Admin)
+bleiben lokal anmeldbar; LDAP-User authentifizieren nie lokal.
+
+- **Login-Feld:** je nach `LLMP2_LDAP_USER_FILTER` uid (Default) oder E-Mail;
+  die E-Mail des Users wird aus dem `mail`-Attribut übernommen.
+- **Just-in-Time-Provisioning:** LDAP-User werden beim ersten erfolgreichen
+  Login lokal angelegt (`Provider`/`ExternalID` am User).
+- **Gruppen-Gate:** `LLMP2_LDAP_REQUIRE_GROUP` lässt nur Mitglieder der
+  konfigurierten Gruppen einloggen.
+- **Selektiver Sync bei jedem Login:** nur Rollen/Authorities **mit** Mapping
+  werden LDAP-seitig verwaltet (Mitgliedschaft → vergeben, Austritt → entzogen).
+  Lokal vergebene Rollen/Authorities **ohne** Mapping bleiben erhalten.
+- Details und abgestimmte Entscheidungen: `docs/plan-ldap-provider.md`.
 
 ## Entwicklung
 

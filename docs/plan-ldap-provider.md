@@ -1,5 +1,12 @@
 # Plan: LDAP-Provider (Bind-Auth, TLS, Gruppen-Gate, Rollen-Mapping)
 
+> **Umsetzungsstand:** implementiert (Provider-Interface, LDAP-Config,
+> Bind-Flow/TLS, JIT-Provisioning, selektiver Sync, Tests). Abweichungen vom
+> Plan: `LLMP2_LDAP_REQUIRE_GROUP` ist semikolon-getrennt (DNs enthalten
+> Kommas); optional `LLMP2_LDAP_GROUP_BASE_DN` ergänzt (Default = `BASE_DN`);
+> leere Passwörter werden vor jedem Bind abgelehnt (unauthenticated bind);
+> lokale Accounts authentifizieren auch bei aktivem LDAP-Provider lokal.
+
 Ziel: LDAP als konfigurierbarer Identity-Provider gemäß **AUTH-8** und
 `architecture.md` (Modul authentication). User melden sich mit ihren
 Bestands-Credentials an; zugelassen werden nur Mitglieder einer konfigurierten
