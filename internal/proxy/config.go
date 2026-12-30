@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -123,6 +124,7 @@ func OpenConfigStore(dir string) (*ConfigService, error) {
 		db.Close()
 		return nil, fmt.Errorf("proxy: migrate: %w", err)
 	}
+	_, _ = db.Exec(`ALTER TABLE virtual_models ADD COLUMN sticky INTEGER NOT NULL DEFAULT 0`)
 	if _, err := db.Exec(roleGrantSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("proxy: migrate: %w", err)
@@ -249,7 +251,7 @@ func (cs *ConfigService) rebuild() error {
 		cs.observeID(m.ID)
 	}
 	mrows.Close()
-	vrows, err := cs.db.Query(`SELECT id, public_name, members, allowed_groups, enabled FROM virtual_models`)
+	vrows, err := cs.db.Query(`SELECT id, public_name, members, allowed_groups, enabled, sticky FROM virtual_models`)
 	if err != nil {
 		return err
 	}
@@ -257,12 +259,13 @@ func (cs *ConfigService) rebuild() error {
 	for vrows.Next() {
 		var vm VirtualModel
 		var members, groups []byte // groups is a legacy column, no longer used
-		var enabled int
-		if err := vrows.Scan(&vm.ID, &vm.PublicName, &members, &groups, &enabled); err != nil {
+		var enabled, sticky int
+		if err := vrows.Scan(&vm.ID, &vm.PublicName, &members, &groups, &enabled, &sticky); err != nil {
 			return err
 		}
 		_ = json.Unmarshal(members, &vm.Members)
 		vm.Enabled = enabled == 1
+		vm.Sticky = sticky == 1
 		cs.virtualModels[vm.ID] = vm
 		cs.vmByName[vm.PublicName] = vm.ID
 		cs.observeID(vm.ID)
@@ -669,13 +672,17 @@ func (cs *ConfigService) Seed(name, baseURL, apiKey string, models []string) (Pr
 // --- virtual models (routers) ---
 
 // VirtualModel exposes several onboarded models under one public name with
-// round-robin load balancing and failover.
+// round-robin load balancing and failover. With Sticky enabled, the member
+// is chosen deterministically by hash over the session key (X-Session-Id
+// header, falling back to the API key ID) so repeat requests of a session
+// hit the same member and provider-side prompt caches stay warm.
 type VirtualModel struct {
 	ID            string   `json:"id"`
 	PublicName    string   `json:"public_name"` // unique, also used by clients
 	Members       []string `json:"members"`     // onboarded model ids
 	AllowedGroups []string `json:"allowed_groups"`
 	Enabled       bool     `json:"enabled"`
+	Sticky        bool     `json:"sticky"`
 }
 
 // VirtualModelInput is the admin write model.
@@ -683,6 +690,7 @@ type VirtualModelInput struct {
 	PublicName string   `json:"public_name"`
 	Members    []string `json:"members"`
 	Enabled    *bool    `json:"enabled"`
+	Sticky     *bool    `json:"sticky"`
 }
 
 var ErrUnknownVirtualModel = errors.New("proxy: unknown virtual model")
@@ -693,7 +701,8 @@ CREATE TABLE IF NOT EXISTS virtual_models (
 	public_name    TEXT NOT NULL UNIQUE,
 	members        TEXT NOT NULL,
 	allowed_groups TEXT NOT NULL,
-	enabled        INTEGER NOT NULL DEFAULT 1
+	enabled        INTEGER NOT NULL DEFAULT 1,
+	sticky         INTEGER NOT NULL DEFAULT 0
 );
 `
 
@@ -774,16 +783,25 @@ func (cs *ConfigService) upsertVirtualModel(id string, in VirtualModelInput, cre
 		ID: id, PublicName: strings.TrimSpace(in.PublicName),
 		Members: in.Members, Enabled: true,
 	}
+	if existing, ok := cs.virtualModels[id]; ok {
+		vm.Sticky = existing.Sticky
+	}
+	if in.Sticky != nil {
+		vm.Sticky = *in.Sticky
+	}
 	if in.Enabled != nil {
 		vm.Enabled = *in.Enabled
 	}
 	if cs.db != nil {
-		var enabled int
+		var enabled, sticky int
 		if vm.Enabled {
 			enabled = 1
 		}
-		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO virtual_models (id, public_name, members, allowed_groups, enabled) VALUES (?, ?, ?, ?, ?)`,
-			vm.ID, vm.PublicName, marshal(vm.Members), "[]", enabled); err != nil {
+		if vm.Sticky {
+			sticky = 1
+		}
+		if _, err := cs.db.Exec(`INSERT OR REPLACE INTO virtual_models (id, public_name, members, allowed_groups, enabled, sticky) VALUES (?, ?, ?, ?, ?, ?)`,
+			vm.ID, vm.PublicName, marshal(vm.Members), "[]", enabled, sticky); err != nil {
 			return VirtualModel{}, err
 		}
 	}
@@ -828,26 +846,42 @@ func (cs *ConfigService) VirtualModelByPublicName(name string) (VirtualModel, bo
 }
 
 // VirtualModelMembers returns the enabled member models of a virtual model,
-// rotated by the round-robin counter (each call advances it).
-func (cs *ConfigService) VirtualModelMembers(vm VirtualModel) []Model {
-	cs.mu.Lock()
-	cs.rrCounters[vm.ID]++
-	start := (cs.rrCounters[vm.ID] - 1) % len(vm.Members)
-	cs.mu.Unlock()
+// rotated so that dispatch fails over to the next members in order. For
+// sticky routers the rotation start is derived deterministically from the
+// session key (same session always starts at the same member); otherwise the
+// round-robin counter advances on each call. The session key is never
+// stored: the decision is recomputed per request.
+func (cs *ConfigService) VirtualModelMembers(vm VirtualModel, sessionKey string) []Model {
 	cs.mu.RLock()
-	defer cs.mu.RUnlock()
 	var members []Model
 	for _, mid := range vm.Members {
 		if m, ok := cs.models[mid]; ok && m.Enabled {
 			members = append(members, m)
 		}
 	}
+	cs.mu.RUnlock()
 	if len(members) == 0 {
 		return nil
+	}
+	var start int
+	if vm.Sticky && sessionKey != "" {
+		start = stickyStart(vm.ID, sessionKey, len(members))
+	} else {
+		cs.mu.Lock()
+		cs.rrCounters[vm.ID]++
+		start = (cs.rrCounters[vm.ID] - 1) % len(vm.Members)
+		cs.mu.Unlock()
 	}
 	// rotate by start over the resolved (enabled) member list
 	start = start % len(members)
 	return append(append([]Model{}, members[start:]...), members[:start]...)
+}
+
+// stickyStart maps a session key deterministically to a member index.
+func stickyStart(vmID, sessionKey string, n int) int {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(vmID + ":" + sessionKey))
+	return int(h.Sum32() % uint32(n))
 }
 
 // --- role grants (role -> resources) ---

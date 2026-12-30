@@ -155,12 +155,13 @@ func (s *Service) Forward(w http.ResponseWriter, r *http.Request, ctx auth.KeyCo
 	}
 
 	// resolve the public name: a real onboarded model, or a virtual model
-	// (router) bundling several models with round-robin and failover.
+	// (router) bundling several models with round-robin or sticky load
+	// balancing and failover.
 	var candidates []Model
 	if m, ok := s.config.ModelByPublicName(req.Model); ok {
 		candidates = []Model{m}
 	} else if vm, ok := s.config.VirtualModelByPublicName(req.Model); ok {
-		candidates = s.config.VirtualModelMembers(vm)
+		candidates = s.config.VirtualModelMembers(vm, sessionKey(r, ctx))
 	} else {
 		writeError(w, http.StatusNotFound, "invalid_request_error", "no model "+req.Model+" is onboarded or enabled")
 		return
@@ -251,6 +252,21 @@ func totalTokensOf(u usagePayload) int64 {
 func writeThrottled(w http.ResponseWriter, msg string) {
 	w.Header().Set("Retry-After", "1")
 	writeError(w, http.StatusTooManyRequests, "rate_limit_error", msg)
+}
+
+// SessionHeader is the request header clients use to identify a session for
+// sticky routing on virtual models. The value is only used for load
+// balancing, never for authentication or authorization.
+const SessionHeader = "X-Session-Id"
+
+// sessionKey returns the sticky-routing key of a request: the session header
+// if present, otherwise the API key ID so that requests without an explicit
+// session still pin to one member per key.
+func sessionKey(r *http.Request, ctx auth.KeyContext) string {
+	if k := strings.TrimSpace(r.Header.Get(SessionHeader)); k != "" {
+		return k
+	}
+	return ctx.Key.ID
 }
 
 // maxDispatchAttempts is the failover budget: at most 3 member attempts
