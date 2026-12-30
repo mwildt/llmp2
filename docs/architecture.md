@@ -172,7 +172,11 @@ eine optionale, nicht implementierte Erweiterung und kein Bestandteil der aktuel
 - **Modelle und Router:** Der öffentliche Name ist über Modelle und Router hinweg eindeutig;
   die Prüfung gilt in beide Richtungen beim Anlegen und Ändern. Der Upstream-Modellname wird
   separat am Provider gespeichert. Router bündeln Modelle mit Round-Robin und Failover über
-  maximal drei Kandidaten.
+  maximal drei Kandidaten. Optional sticky: Der Einstiegskandidat wird dann zustandslos per
+  FNV-1a-Hash aus Router-ID und Session-Key bestimmt (`X-Session-Id`-Header, Fallback
+  API-Key-ID), damit wiederholte Requests derselben Session dasselbe Mitglied treffen und
+  Provider-seitige Prompt-Caches nutzen können; Failover und Health-Ranking bleiben
+  unverändert.
 - **Rollenbasierte Freigabe:** Provider-Grants schließen aktuelle und spätere aktivierte
   Modelle des Providers ein. Modell- und Router-Grants beziehen sich auf die jeweilige
   Ressource. Ein Router-Grant gibt nicht automatisch dessen Member für direkte Aufrufe frei.

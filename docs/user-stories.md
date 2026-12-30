@@ -113,6 +113,10 @@ Als Admin möchte ich mehrere Modelle unter einem öffentlichen Router-Namen bü
 - Akzeptanz: Round-Robin; Failover bei Transportfehler, 429 und 5xx über maximal drei
   Kandidaten; öffentlicher Name eindeutig gegenüber Modellen und Routern – beim Anlegen und
   Update in beide Richtungen. Freigabe über Rollen-Grants.
+- Akzeptanz Sticky Sessions (Option `sticky` am Router): Der Einstiegskandidat wird
+  deterministisch aus dem Session-Key gehasht (`X-Session-Id`-Header, Fallback API-Key-ID),
+  ohne persistierten Zustand; gleiche Session trifft wiederholt dasselbe Mitglied
+  (Provider-Prompt-Caches), Failover auf die nächsten Kandidaten bleibt bestehen.
 - Usage zeigt das tatsächlich verwendete Modell und den Provider; eine Router-Dimension in
   Stats ist offen (STATS-2).
 

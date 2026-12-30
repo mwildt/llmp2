@@ -72,7 +72,7 @@ aus. Der Workflow veröffentlicht denselben Tag als `ghcr.io/mwildt/llmp2:<tag>`
 | `GET/POST /api/admin/providers/{id}/models`, `PUT/DELETE /api/admin/models/{id}` | Modell-Onboarding (öffentlicher Name default `kürzel/upstream-name`) |
 | `GET/POST /api/admin/roles`, `PUT/DELETE /api/admin/roles/{id}`, `GET/PUT /api/admin/roles/{id}/grants`, `GET /api/admin/inventory`, `PUT /api/admin/users/{id}/roles` | Rollen mit Name und Authorities, separate Ressourcen-Freigaben (provider/modell/router) und Rollen-Zuweisung |
 | `GET /api/admin/prices`, `PUT /api/admin/prices/{model}` | Preis/Token je Modell; persistent in `stats.db` |
-| `GET/POST /api/admin/virtual-models`, `PUT/DELETE /api/admin/virtual-models/{id}` | Router: virtuelle Modelle mit Round-Robin + Failover (max. 3 Kandidaten) |
+| `GET/POST /api/admin/virtual-models`, `PUT/DELETE /api/admin/virtual-models/{id}` | Router: virtuelle Modelle mit Round-Robin oder Sticky Sessions + Failover (max. 3 Kandidaten) |
 | `GET /api/admin/health`, `POST /api/admin/models/{id}/health/reset` | Modell-Health (stable/unstable/down) inkl. manuellem Reset |
 | `GET /api/admin/audit?limit=` | Persistierter Audit-Trail; `limit` begrenzt nur die Anzeige |
 | `POST /v1/chat/completions` | OpenAI-kompatibler Chat (Bearer API-Key, SSE-fähig) |
@@ -86,6 +86,33 @@ curl http://localhost:8080/v1/chat/completions \
   -H "Authorization: Bearer sk-llmp2-..." \
   -H "Content-Type: application/json" \
   -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}'
+```
+
+### Sticky Sessions (Router)
+
+Router verteilen standardmäßig per Round-Robin. Mit der Option `sticky` (Admin-API-Feld
+`sticky`, Checkbox in der Admin-App) wird das Einstiegs-Mitglied stattdessen deterministisch
+aus der Session abgeleitet – dieselbe Session landet bei jedem Request auf demselben
+Mitglied, damit Provider-seitige Prompt-Caches greifen:
+
+- **Session-Key:** Header `X-Session-Id` am Request; fehlt er, gilt die API-Key-ID (dann
+  klebt der ganze Key an einem Mitglied).
+- **Zustandslos:** Es wird nichts gespeichert – der Startindex wird pro Request als
+  `FNV-1a(router-id + ":" + session-key) % member-anzahl` neu berechnet und überlebt so
+  auch Restarts und mehrere Proxy-Instanzen.
+- **Failover bleibt:** Ist das gepinnte Mitglied nicht verfügbar, läuft `dispatch` wie
+  gehabt zu den nächsten Mitgliedern weiter (Transportfehler, 429, 5xx, max. 3 Versuche).
+- **Hints:** Der Header dient nur dem Routing, nie der Authentifizierung. Clients müssen
+  ihn bei jedem Request einer Conversation mitschicken; System-Prompt und Tool-Definitionen
+  müssen stabil bleiben, damit der Provider-Cache überhaupt trifft. Beim Ändern der
+  Mitgliederliste wird neu gemischt (einmalige Cache-Misses).
+
+```bash
+curl http://localhost:8080/v1/chat/completions \
+  -H "Authorization: Bearer sk-llmp2-..." \
+  -H "X-Session-Id: conversation-42" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"team-router","messages":[{"role":"user","content":"hi"}]}'
 ```
 
 ## Rechte und Rollen

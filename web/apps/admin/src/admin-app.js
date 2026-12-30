@@ -409,6 +409,7 @@ class AdminApp extends LitElement {
       await api('/api/admin/virtual-models', { method: 'POST', body: JSON.stringify({
         public_name: this.newVM.publicName,
         members: this.newVM.members || [],
+        sticky: this.newVM.sticky || false,
       }) });
       this.newVM = {};
       this.showVMForm = false;
@@ -699,6 +700,12 @@ class AdminApp extends LitElement {
                   ${m.public_name} <span class="muted">(${m.upstream_model})</span>
                 </label>`)}
               </div>
+              <label style="display:block">
+                <input type="checkbox" style="margin-right:0.5rem"
+                  .checked=${this.newVM.sticky || false}
+                  @change=${(e) => (this.newVM = { ...this.newVM, sticky: e.target.checked })} />
+                Sticky Sessions <span class="muted">(gleiche Session aus X-Session-Id-Header landet immer auf demselben Mitglied – für Provider-Prompt-Caches)</span>
+              </label>
               <ll-button type="primary" submit>Anlegen</ll-button>
             </form>
             <div class="card-actions">
@@ -710,7 +717,7 @@ class AdminApp extends LitElement {
       </ll-card>` : ''}
       <ll-card heading="Router (Übersicht)">
         <ll-table
-          .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
+          .columns=${[{ key: 'public_name', label: 'Name' }, { key: 'members', label: 'Mitglieder' }, { key: 'strategy', label: 'Strategie' }, { key: 'status', label: 'Status' }, { key: 'actions', label: '' }]}
           .rows=${(this.virtualModels || []).map((vm) => ({
             public_name: vm.public_name,
             members: (vm.members || []).map((mid) => {
@@ -718,11 +725,12 @@ class AdminApp extends LitElement {
               const h = this.healthOf(mid);
               return (m ? m.public_name : mid) + (this.can('health', 'read') ? ' (' + ((h?.status) || 'stable') + ')' : '');
             }).join(', '),
+            strategy: vm.sticky ? 'sticky' : 'round-robin',
             status: vm.enabled ? 'aktiv' : 'deaktiviert',
             actions: this.can('router', 'manage') ? html`<ll-button type="danger" @ll-click=${() => this.deleteVM(vm)}>Löschen</ll-button>` : '',
           }))}>
         </ll-table>
-        <p class="muted">Ein Router bündelt mehrere Modelle unter einem öffentlichen Namen: Round-Robin-Verteilung, bei Ausfall (Fehler/429/5xx) Failover auf das nächste Modell, max. 3 Versuche.</p>
+        <p class="muted">Ein Router bündelt mehrere Modelle unter einem öffentlichen Namen: Round-Robin-Verteilung, bei Ausfall (Fehler/429/5xx) Failover auf das nächste Modell, max. 3 Versuche. Mit Sticky Sessions wird das Mitglied stattdessen dauerhaft aus der Session bestimmt (Header <code>X-Session-Id</code>, Fallback API-Key), damit Provider-seitige Prompt-Caches greifen.</p>
       </ll-card>
     `;
   }
